@@ -9,7 +9,7 @@ load_dotenv()
 
 # Bot Configuration
 BOT_TOKEN = os.getenv('BOT_TOKEN', '8732200577:AAG4Uo26SDn2UIgG8ePodO4kfF6L4KIuMYI')
-OWNER_ID = int(os.getenv('OWNER_ID', '8732200577'))
+OWNER_ID = int(os.getenv('OWNER_ID', '8965170897'))
 
 # Database
 DATABASE_URL = os.getenv('DATABASE_URL', 'sqlite:///jjk_bot.db')
