@@ -22,7 +22,7 @@ RPG bot
   
 <tr>
   <td> domains </td>
-  <td> null </td>
+  <td> horlapookie ˢʸᴺˣ </td>
  <td> inventory (etx) </td>
 </tr>
 <tr>
