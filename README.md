@@ -1,2 +1,2 @@
-# JJK-RPG-BOT
+# 🌀 Jujutsu Kaisen Telegram Game Bot   
 RPG bot
