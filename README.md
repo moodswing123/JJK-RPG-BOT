@@ -9,3 +9,17 @@ RPG bot
 
 <h1> MY AIMS FOR THE GAME</h1>
 <p> <strong> i hope to create a RPG game where anime fans from all over the world can come and share their experiences and have fun </strong> </p>
+
+<table border="1">
+<tr>
+  <th> GAME FEATURES </th>
+  <th> developer </th>
+  <th> commands </th>
+  <td> jujutsu kaisen </td>
+  <td> Victory </td>
+  <td> start </td>
+  <td> null </td>
+  <td> null </td>
+  <td> inventory (etx) </td>
+</tr>
+</table>
