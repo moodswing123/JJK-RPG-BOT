@@ -6,3 +6,6 @@ RPG bot
 <br>
 
 <p>to reach me contact - <a href="https://wa.me/2347038253086">whatsapp </a> </p>
+
+<h1> MY AIMS FOR THE GAME</h1>
+<p> <strong> i hope to create a RPG game where anime fans from all over the world can come and share their experiences and have fun </strong> </p>
