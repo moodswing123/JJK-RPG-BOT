@@ -15,11 +15,11 @@ RPG bot
   <th> GAME FEATURES </th>
   <th> developer </th>
   <th> commands </th>
-  <td> jujutsu kaisen </td>
-  <td> Victory </td>
-  <td> start </td>
-  <td> null </td>
-  <td> null </td>
-  <td> inventory (etx) </td>
+    <td> jujutsu kaisen </td>
+    <td> Victory </td>
+    <td> start </td>
+    <td> null </td>
+    <td> null </td>
+    <td> inventory (etx) </td>
 </tr>
 </table>
