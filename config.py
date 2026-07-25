@@ -8,8 +8,8 @@ from dotenv import load_dotenv
 load_dotenv()
 
 # Bot Configuration
-BOT_TOKEN = os.getenv('BOT_TOKEN', 'YOUR_BOT_TOKEN_HERE')
-OWNER_ID = int(os.getenv('OWNER_ID', 'YOUR_TELEGRAM_ID_HERE'))
+BOT_TOKEN = os.getenv('BOT_TOKEN', '8732200577:AAG4Uo26SDn2UIgG8ePodO4kfF6L4KIuMYI')
+OWNER_ID = int(os.getenv('OWNER_ID', '8732200577'))
 
 # Database
 DATABASE_URL = os.getenv('DATABASE_URL', 'sqlite:///jjk_bot.db')
