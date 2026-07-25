@@ -1,7 +1,7 @@
 # 🌀 Jujutsu Kaisen Telegram Game Bot   
 RPG bot
 <h3>
- <strong> <em>fun roleplaying game that takes you into the world of jujutsu kaisen in real time - hop on the game and enjoy </em> </strong>
+<em>fun roleplaying game that takes you into the world of jujutsu kaisen in real time - hop on the game and enjoy </em> 
 </h3>
 <br>
 
