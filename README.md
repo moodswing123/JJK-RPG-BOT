@@ -12,14 +12,23 @@ RPG bot
 
 <table border="1">
 <tr>
-  <th> GAME FEATURES </th>
-  <th> developer </th>
-  <th> commands </th>
-    <td> jujutsu kaisen </td>
+  <th> <strong> GAME FEATURES </strong> </th>
+  <th> <strong> DEVELOPER </strong> </th>
+  <th> <strong> COMMANDS </strong> </th>
+</tr>
+  <td> jujutsu kaisen </td>
     <td> Victory </td>
     <td> start </td>
-    <td> null </td>
-    <td> null </td>
-    <td> inventory (etx) </td>
+  
+<tr>
+  <td> domains </td>
+  <td> null </td>
+ <td> inventory (etx) </td>
 </tr>
+<tr>
+  <td> economy system </td>
+  <td> null </td>
+  <td> challenge </td>
+</tr>
+
 </table>
