@@ -311,10 +311,15 @@ async def pvp_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.effective_message.reply_text("❌ Both players must choose a character first!")
         return
     
+    # Determine who goes first
+    first_player = challenger if challenger['speed'] >= opponent['speed'] else opponent
+    first_tag = f"@{user.username or user.first_name}" if first_player['user_id'] == user.id else f"@{target['username'] or target['display_name']}"
+    
     text = (
         f"⚔️ **PVP CHALLENGE**\n\n"
         f"👤 {challenger['display_name']} vs {opponent['display_name']}\n"
         f"🎭 {challenger_char['name']} vs {opponent_char['name']}\n\n"
+        f"🏃 **First to move:** {first_tag}\n\n"
         f"@{target['username'] or target['display_name']}, do you accept?"
     )
     
@@ -373,10 +378,14 @@ async def pvp_bot_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     player_char = db.get_character(player['character_id'])
     bot_char = db.get_character(bot_player['character_id']) if bot_player['character_id'] else player_char
     
+    # Determine who goes first
+    first_player = "You" if player['speed'] >= bot_player['speed'] else "Bot"
+    
     text = (
         f"⚔️ **BOT CHALLENGE**\n\n"
         f"👤 {player['display_name']} vs {bot_player['display_name']}\n"
         f"🎭 {player_char['name']} vs {bot_char['name']}\n\n"
+        f"🏃 **First to move:** {first_player}\n\n"
         f"⚠️ The bot awaits your move!"
     )
     
@@ -500,6 +509,12 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"/heal — Restore HP (¥500)\n"
         f"/energy — Restore cursed energy (¥300)\n"
         f"{'━' * 28}\n"
+        f"**🎒 Inventory & Skills**\n"
+        f"/inventory — View all your items\n"
+        f"/equip [item name] — Equip an item\n"
+        f"/learn [skill name] — Learn a technique\n"
+        f"/techniques — View learned techniques\n"
+        f"{'━' * 28}\n"
         f"**💰 Economy**\n"
         f"/shop — Buy items & techniques\n"
         f"/daily — Claim daily reward\n"
@@ -512,6 +527,7 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"`.addyen @user <amount>` — Add yen\n"
         f"`.removeyen @user <amount>` — Remove yen\n"
         f"`.setrank @user <rank>` — Set rank\n"
+        f"`.removerank @user` — Reduce rank by 1 grade\n"
         f"{'━' * 28}\n\n"
         f"🔥 *Become the strongest sorcerer!*"
     )
@@ -719,6 +735,159 @@ async def energy_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"🌀 *Channel the cursed energy within you...*",
         parse_mode='Markdown'
     )
+
+async def inventory_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Show full inventory"""
+    user = update.effective_user
+    player = db.get_player(user.id)
+    
+    if not player:
+        await update.effective_message.reply_text("❌ You haven't started yet! Use /start")
+        return
+    
+    items = db.get_inventory(user.id)
+    
+    if not items:
+        await update.effective_message.reply_text("🎒 Your inventory is empty!")
+        return
+    
+    text = "🎒 **Your Inventory**\n"
+    text += f"{'━' * 30}\n\n"
+    
+    for i, item in enumerate(items, 1):
+        text += (
+            f"**{i}. {item['name']}**\n"
+            f"   📖 {item['description']}\n"
+            f"   💰 Value: ¥{format_yen(item['price'])}\n"
+            f"   Type: {item['type']}\n\n"
+        )
+    
+    text += f"{'━' * 30}\n"
+    text += f"**Total Items:** {len(items)}\n\n"
+    text += f"*Use `/equip [item name]` to equip an item*"
+    
+    await update.effective_message.reply_text(text, parse_mode='Markdown')
+
+async def equip_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Equip an item from inventory"""
+    user = update.effective_user
+    player = db.get_player(user.id)
+    
+    if not player:
+        await update.effective_message.reply_text("❌ You haven't started yet! Use /start")
+        return
+    
+    if len(context.args) < 1:
+        await update.effective_message.reply_text(
+            "⚠️ **Usage:** `/equip [item name]`\n"
+            "Example: `/equip Cursed Tool: Slaughter Demon`\n\n"
+            "Use `/inventory` to see available items",
+            parse_mode='Markdown'
+        )
+        return
+    
+    item_name = ' '.join(context.args)
+    items = db.get_inventory(user.id)
+    
+    item = None
+    for inv_item in items:
+        if inv_item['name'].lower() == item_name.lower():
+            item = inv_item
+            break
+    
+    if not item:
+        await update.effective_message.reply_text(
+            f"❌ Item '{item_name}' not found in your inventory!\n"
+            f"Use `/inventory` to check your items."
+        )
+        return
+    
+    # Apply item effects
+    if item['type'] == 'weapon':
+        effect = eval(item['effect']) if item['effect'] else {}
+        if 'attack' in effect:
+            new_attack = player['attack'] + effect['attack']
+            db.update_player_stat(user.id, 'attack', new_attack)
+            player['attack'] = new_attack
+        if 'defense' in effect:
+            new_defense = player['defense'] + effect['defense']
+            db.update_player_stat(user.id, 'defense', new_defense)
+            player['defense'] = new_defense
+    
+    await update.effective_message.reply_text(
+        f"✅ **Item Equipped!**\n\n"
+        f"🎒 *{item['name']}* equipped successfully!\n"
+        f"⚔️ Attack: {player['attack']}\n"
+        f"🛡️ Defense: {player['defense']}",
+        parse_mode='Markdown'
+    )
+
+async def learn_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Learn a technique from inventory"""
+    user = update.effective_user
+    player = db.get_player(user.id)
+    
+    if not player:
+        await update.effective_message.reply_text("❌ You haven't started yet! Use /start")
+        return
+    
+    if len(context.args) < 1:
+        await update.effective_message.reply_text(
+            "⚠️ **Usage:** `/learn [skill name]`\n"
+            "Example: `/learn Reverse Cursed Technique Scroll`\n\n"
+            "Use `/inventory` to see available skills",
+            parse_mode='Markdown'
+        )
+        return
+    
+    skill_name = ' '.join(context.args)
+    items = db.get_inventory(user.id)
+    
+    skill = None
+    for item in items:
+        if item['type'] == 'technique' and item['name'].lower() == skill_name.lower():
+            skill = item
+            break
+    
+    if not skill:
+        await update.effective_message.reply_text(
+            f"❌ Technique '{skill_name}' not found in your inventory!\n"
+            f"Use `/inventory` to check your available techniques."
+        )
+        return
+    
+    # Check if already learned
+    if skill['name'] in player['techniques']:
+        await update.effective_message.reply_text(
+            f"❌ You have already learned **{skill['name']}**!"
+        )
+        return
+    
+    # Learn the technique
+    db.learn_technique(user.id, skill['name'])
+    
+    await update.effective_message.reply_text(
+        f"✅ **Technique Learned!**\n\n"
+        f"🔮 **{skill['name']}**\n"
+        f"📖 {skill['description']}\n\n"
+        f"You can now use this technique in battle!",
+        parse_mode='Markdown'
+    )
+
+async def techniques_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Show techniques"""
+    user = update.effective_user
+    player = db.get_player(user.id)
+    
+    text = "🔮 **Your Techniques**\n\n"
+    
+    if not player['techniques']:
+        text += "No techniques unlocked yet!\nBuy them from /shop and use `/learn [skill name]`"
+    else:
+        for i, tech in enumerate(player['techniques'], 1):
+            text += f"{i}. **{tech}**\n"
+    
+    await update.effective_message.reply_text(text, parse_mode='Markdown')
 
 # ═══════════════════════════════════════════════════════════════
 # CALLBACK HANDLERS
@@ -1125,6 +1294,50 @@ async def setrank_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     else:
         await update.effective_message.reply_text(f"❌ User @{target_username} not found!")
 
+async def removerank_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Owner command to reduce player rank by one grade"""
+    if not is_owner(update.effective_user.id):
+        await update.effective_message.reply_text(
+            "⛔ **Forbidden.**\n"
+            "Only the Six Eyes can use this command.",
+            parse_mode='Markdown'
+        )
+        return
+    
+    parts = update.effective_message.text.split()
+    if len(parts) < 2:
+        await update.effective_message.reply_text("⚠️ Usage: `.removerank @username`")
+        return
+    
+    target_username = parts[1].replace('@', '')
+    target = db.get_user_by_username(target_username)
+    
+    if not target:
+        await update.effective_message.reply_text(f"❌ User @{target_username} not found!")
+        return
+    
+    rank_order = ['Grade 4', 'Grade 3', 'Grade 2', 'Grade 1', 'Special Grade']
+    current_rank = target['rank']
+    
+    try:
+        current_idx = rank_order.index(current_rank)
+        if current_idx == 0:
+            await update.effective_message.reply_text(
+                f"❌ @{target_username} is already at the lowest rank (Grade 4)!"
+            )
+            return
+        
+        new_rank = rank_order[current_idx - 1]
+        db.set_rank(target['user_id'], new_rank)
+        
+        await update.effective_message.reply_text(
+            f"✅ Reduced @{target_username}'s rank\n"
+            f"📉 {current_rank} → {new_rank}",
+            parse_mode='Markdown'
+        )
+    except ValueError:
+        await update.effective_message.reply_text(f"❌ Invalid rank: {current_rank}")
+
 async def daily_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Daily reward"""
     user = update.effective_user
@@ -1160,42 +1373,7 @@ async def heal_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     else:
         await update.effective_message.reply_text("❌ Not enough yen to heal!")
 
-async def inventory_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Show inventory"""
-    user = update.effective_user
-    items = db.get_inventory(user.id)
-    
-    if not items:
-        await update.effective_message.reply_text("🎒 Your inventory is empty!")
-        return
-    
-    text = "🎒 **Inventory**\n\n"
-    for item in items:
-        text += f"• **{item['name']}** x{item['quantity']}\n"
-    
-    await update.effective_message.reply_text(text, parse_mode='Markdown')
-
-async def techniques_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Show techniques"""
-    user = update.effective_user
-    player = db.get_player(user.id)
-    
-    text = "🔮 **Your Techniques**\n\n"
-    
-    if not player['techniques']:
-        text += "No techniques unlocked yet!\nBuy them from /shop"
-    else:
-        for tech in player['techniques']:
-            tech_info = db.get_technique(tech)
-            text += (
-                f"**{tech_info['name']}**\n"
-                f"📖 {tech_info['description']}\n"
-                f"⚡ Cost: {tech_info['energy_cost']} CE\n\n"
-            )
-    
-    await update.effective_message.reply_text(text, parse_mode='Markdown')
-
-# ═══════════���═══════════════════════════════════════════════════
+# ═══════════════════════════════════════════════════════════════
 # ERROR HANDLER
 # ═══════════════════════════════════════════════════════════════
 
@@ -1224,6 +1402,8 @@ def main():
     application.add_handler(CommandHandler("daily", daily_command))
     application.add_handler(CommandHandler("heal", heal_command))
     application.add_handler(CommandHandler("inventory", inventory_command))
+    application.add_handler(CommandHandler("equip", equip_command))
+    application.add_handler(CommandHandler("learn", learn_command))
     application.add_handler(CommandHandler("techniques", techniques_command))
     application.add_handler(CommandHandler("giveyen", giveyen_command))
     application.add_handler(CommandHandler("rank", rank_command))
@@ -1242,6 +1422,10 @@ def main():
     application.add_handler(MessageHandler(
         filters.TEXT & filters.Regex(r'^\.setrank'),
         setrank_command
+    ))
+    application.add_handler(MessageHandler(
+        filters.TEXT & filters.Regex(r'^\.removerank'),
+        removerank_command
     ))
     
     # Callback handlers
