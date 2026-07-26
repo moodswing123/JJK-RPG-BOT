@@ -18,6 +18,7 @@ from telegram.ext import (
 from config import BOT_TOKEN, OWNER_ID, DATABASE_URL
 from database import Database
 from game_engine import GameEngine
+from image_generator import ImageGenerator
 from utils import is_owner, format_yen
 
 # Enable logging
@@ -27,9 +28,10 @@ logging.basicConfig(
 )
 logger = logging.getLogger(__name__)
 
-# Initialize database and game engine
+# Initialize database, game engine, and image generator
 db = Database(DATABASE_URL)
 game = GameEngine(db)
+image_gen = ImageGenerator()
 
 # Conversation states
 BATTLE, SHOP, TRADE = range(3)
@@ -116,6 +118,7 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"• `/characters` — Choose your fighter\n"
         f"• `/battle` — Fight cursed spirits\n"
         f"• `/pvp @user` — Challenge a sorcerer\n"
+        f"• `/pvp bot` — Fight the bot\n"
         f"• `/shop` — Buy items & techniques\n"
         f"• `/missions` — Daily missions\n"
         f"• `/leaderboard` — Top sorcerers\n"
@@ -133,7 +136,7 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.effective_message.reply_text(welcome_text, reply_markup=reply_markup, parse_mode='Markdown')
 
 async def profile_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Show player profile"""
+    """Show player profile with character skin image"""
     user = update.effective_user
     player = db.get_player(user.id)
     
@@ -165,7 +168,20 @@ async def profile_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"🎒 *Inventory:* {len(player['inventory'])} items\n"
     )
     
-    await update.effective_message.reply_text(profile_text, parse_mode='Markdown')
+    # Send character skin image if character is selected
+    if character:
+        try:
+            char_image = image_gen.generate_character_skin(character, player)
+            await update.effective_message.reply_photo(
+                photo=char_image,
+                caption=profile_text,
+                parse_mode='Markdown'
+            )
+        except Exception as e:
+            logger.error(f"Error generating character image: {e}")
+            await update.effective_message.reply_text(profile_text, parse_mode='Markdown')
+    else:
+        await update.effective_message.reply_text(profile_text, parse_mode='Markdown')
 
 async def characters_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Show available characters"""
@@ -238,7 +254,7 @@ async def battle_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     await update.effective_message.reply_text(text, reply_markup=reply_markup, parse_mode='Markdown')
 
 async def pvp_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Challenge another player to PvP"""
+    """Challenge another player to PvP or fight the bot"""
     user = update.effective_user
     chat = update.effective_chat
     
@@ -247,8 +263,14 @@ async def pvp_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     
     if len(context.args) < 1:
-        await update.effective_message.reply_text("⚠️ Usage: `/pvp @username`", parse_mode='Markdown')
+        await update.effective_message.reply_text("⚠️ Usage: `/pvp @username` or `/pvp bot`", parse_mode='Markdown')
         return
+    
+    target_arg = context.args[0].lower()
+    
+    # Check if fighting bot
+    if target_arg == 'bot':
+        return await pvp_bot_command(update, context)
     
     # Try entity-based lookup first (works for users with no @username)
     target = None
@@ -281,10 +303,19 @@ async def pvp_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.effective_message.reply_text("❌ Both players must start the game first!")
         return
     
+    # Get characters for both players
+    challenger_char = db.get_character(challenger['character_id']) if challenger['character_id'] else None
+    opponent_char = db.get_character(opponent['character_id']) if opponent['character_id'] else None
+    
+    if not challenger_char or not opponent_char:
+        await update.effective_message.reply_text("❌ Both players must choose a character first!")
+        return
+    
     text = (
         f"⚔️ **PVP CHALLENGE**\n\n"
-        f"👤 {challenger['display_name']} vs {opponent['display_name']}\n\n"
-        f"@{target_username}, do you accept?"
+        f"👤 {challenger['display_name']} vs {opponent['display_name']}\n"
+        f"🎭 {challenger_char['name']} vs {opponent_char['name']}\n\n"
+        f"@{target['username'] or target['display_name']}, do you accept?"
     )
     
     keyboard = [
@@ -295,7 +326,95 @@ async def pvp_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     ]
     reply_markup = InlineKeyboardMarkup(keyboard)
     
-    await update.effective_message.reply_text(text, reply_markup=reply_markup, parse_mode='Markdown')
+    # Generate battle image
+    try:
+        battle_image = image_gen.generate_pvp_battle_display(
+            challenger, opponent, challenger_char, opponent_char, turn=1
+        )
+        await update.effective_message.reply_photo(
+            photo=battle_image,
+            caption=text,
+            reply_markup=reply_markup,
+            parse_mode='Markdown'
+        )
+    except Exception as e:
+        logger.error(f"Error generating battle image: {e}")
+        await update.effective_message.reply_text(text, reply_markup=reply_markup, parse_mode='Markdown')
+
+async def pvp_bot_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Fight against the bot AI"""
+    user = update.effective_user
+    player = db.get_player(user.id)
+    
+    if not player or not player['character_id']:
+        await update.effective_message.reply_text("❌ Choose a character first! Use /characters")
+        return
+    
+    # Create bot opponent
+    bot_player = {
+        'user_id': 0,
+        'display_name': '🤖 Bot Opponent',
+        'username': 'bot',
+        'character_id': 1,
+        'level': player['level'],
+        'rank': player['rank'],
+        'hp': int(player['max_hp'] * 1.1),
+        'max_hp': int(player['max_hp'] * 1.1),
+        'cursed_energy': int(player['max_cursed_energy'] * 1.1),
+        'max_cursed_energy': int(player['max_cursed_energy'] * 1.1),
+        'attack': int(player['attack'] * 1.1),
+        'defense': int(player['defense'] * 0.9),
+        'speed': int(player['speed'] * 1.05),
+        'wins': 50,
+        'losses': 10,
+        'win_rate': 83.3
+    }
+    
+    player_char = db.get_character(player['character_id'])
+    bot_char = db.get_character(bot_player['character_id']) if bot_player['character_id'] else player_char
+    
+    text = (
+        f"⚔️ **BOT CHALLENGE**\n\n"
+        f"👤 {player['display_name']} vs {bot_player['display_name']}\n"
+        f"🎭 {player_char['name']} vs {bot_char['name']}\n\n"
+        f"⚠️ The bot awaits your move!"
+    )
+    
+    keyboard = [
+        [
+            InlineKeyboardButton("⚔️ Attack", callback_data="pvp_bot_attack"),
+            InlineKeyboardButton("🔮 Technique", callback_data="pvp_bot_technique")
+        ],
+        [
+            InlineKeyboardButton("🛡️ Defend", callback_data="pvp_bot_defend"),
+            InlineKeyboardButton("💨 Flee", callback_data="pvp_bot_flee")
+        ]
+    ]
+    reply_markup = InlineKeyboardMarkup(keyboard)
+    
+    # Generate battle image
+    try:
+        battle_image = image_gen.generate_pvp_battle_display(
+            player, bot_player, player_char, bot_char, turn=1
+        )
+        await update.effective_message.reply_photo(
+            photo=battle_image,
+            caption=text,
+            reply_markup=reply_markup,
+            parse_mode='Markdown'
+        )
+    except Exception as e:
+        logger.error(f"Error generating bot battle image: {e}")
+        await update.effective_message.reply_text(text, reply_markup=reply_markup, parse_mode='Markdown')
+    
+    # Store bot battle state
+    context.user_data['bot_battle'] = {
+        'bot_player': bot_player,
+        'bot_char': bot_char,
+        'turn': 1,
+        'player_hp': player['hp'],
+        'bot_hp': bot_player['hp']
+    }
 
 async def shop_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Open the shop"""
@@ -377,6 +496,7 @@ async def help_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"**⚔️ Combat**\n"
         f"/battle — Fight a cursed spirit\n"
         f"/pvp @user — Challenge a player (groups only)\n"
+        f"/pvp bot — Fight the bot AI (groups only)\n"
         f"/heal — Restore HP (¥500)\n"
         f"/energy — Restore cursed energy (¥300)\n"
         f"{'━' * 28}\n"
@@ -636,6 +756,8 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await handle_pvp_accept(update, context, challenger_id)
     elif data.startswith('pvp_decline_'):
         await handle_pvp_decline(update, context)
+    elif data.startswith('pvp_bot_'):
+        await handle_pvp_bot_action(update, context, data)
 
 async def select_character(update: Update, context: ContextTypes.DEFAULT_TYPE, char_id: int):
     """Handle character selection"""
@@ -706,14 +828,27 @@ async def handle_battle_action(update: Update, context: ContextTypes.DEFAULT_TYP
         db.add_yen(user.id, spirit['reward'])
         db.add_xp(user.id, spirit['xp'])
         
-        await query.edit_message_text(
+        victory_text = (
             f"🎉 **VICTORY!**\n\n"
             f"👹 *{spirit['name']}* has been exorcised!\n\n"
             f"💰 **Reward:** ¥{format_yen(spirit['reward'])}\n"
             f"⭐ **XP:** +{spirit['xp']}\n\n"
-            f"🔥 *Domain Expansion... of your wallet!*",
-            parse_mode='Markdown'
+            f"🔥 *Domain Expansion... of your wallet!*"
         )
+        
+        # Try to send victory image
+        try:
+            victory_image = image_gen.generate_battle_result(player, spirit, 
+                                                             db.get_character(player['character_id']), 
+                                                             spirit['reward'])
+            await query.edit_message_media(
+                media=victory_image,
+                caption=victory_text,
+                parse_mode='Markdown'
+            )
+        except:
+            await query.edit_message_text(victory_text, parse_mode='Markdown')
+        
         context.user_data.pop('current_battle', None)
         return
     
@@ -819,6 +954,122 @@ async def handle_pvp_decline(update: Update, context: ContextTypes.DEFAULT_TYPE)
         "The opponent chose not to fight...",
         parse_mode='Markdown'
     )
+
+async def handle_pvp_bot_action(update: Update, context: ContextTypes.DEFAULT_TYPE, data: str):
+    """Handle bot PvP actions"""
+    query = update.callback_query
+    user = query.from_user
+    player = db.get_player(user.id)
+    bot_battle = context.user_data.get('bot_battle')
+    
+    if not bot_battle:
+        await query.edit_message_text("❌ Bot battle expired!")
+        return
+    
+    action = data.split('_')[2]  # attack, technique, defend, flee
+    
+    bot_player = bot_battle['bot_player']
+    bot_char = bot_battle['bot_char']
+    player_char = db.get_character(player['character_id'])
+    
+    # Player action
+    if action == 'attack':
+        damage = game.calculate_damage(player['attack'], bot_player['defense'])
+        bot_battle['bot_hp'] -= damage
+        action_text = f"⚔️ You attacked for {damage} damage!"
+    elif action == 'technique':
+        if player['cursed_energy'] >= 20:
+            damage = game.calculate_damage(player['attack'] * 2, bot_player['defense'])
+            bot_battle['bot_hp'] -= damage
+            db.update_cursed_energy(user.id, -20)
+            action_text = f"🔮 **Technique!** {damage} damage!"
+        else:
+            await query.answer("❌ Not enough cursed energy!", show_alert=True)
+            return
+    elif action == 'defend':
+        action_text = "🛡️ You brace for impact!"
+    elif action == 'flee':
+        await query.edit_message_text(
+            "💨 **You fled from the bot!**\n\n"
+            "Even the strongest sorcerers retreat sometimes...",
+            parse_mode='Markdown'
+        )
+        context.user_data.pop('bot_battle', None)
+        return
+    
+    # Check if bot defeated
+    if bot_battle['bot_hp'] <= 0:
+        reward = int(2000 * (player['level'] / 10))
+        db.add_yen(user.id, reward)
+        db.add_xp(user.id, int(reward * 0.5))
+        
+        victory_text = (
+            f"🎉 **VICTORY AGAINST THE BOT!**\n\n"
+            f"🤖 *{bot_player['display_name']}* has been defeated!\n\n"
+            f"💰 **Reward:** ¥{format_yen(reward)}\n"
+            f"⭐ **XP:** +{int(reward * 0.5)}\n\n"
+            f"🔥 *Impressive! You defeated the AI!*"
+        )
+        await query.edit_message_text(victory_text, parse_mode='Markdown')
+        context.user_data.pop('bot_battle', None)
+        return
+    
+    # Bot turn - random action
+    import random
+    bot_action = random.choice(['attack', 'technique', 'defend', 'defend'])
+    
+    if bot_action == 'attack':
+        bot_damage = game.calculate_damage(bot_player['attack'], player['defense'])
+        bot_battle['player_hp'] -= bot_damage
+        bot_action_text = f"🤖 Bot attacked for {bot_damage} damage!"
+    elif bot_action == 'technique':
+        bot_damage = game.calculate_damage(int(bot_player['attack'] * 1.5), player['defense'])
+        bot_battle['player_hp'] -= bot_damage
+        bot_action_text = f"🤖 Bot used Technique for {bot_damage} damage!"
+    else:
+        bot_damage = 0
+        bot_action_text = "🤖 Bot defended!"
+    
+    if bot_action == 'defend':
+        bot_damage = 0
+    
+    # Check if player defeated
+    if bot_battle['player_hp'] <= 0:
+        db.update_hp(user.id, 0)
+        await query.edit_message_text(
+            f"💀 **DEFEAT BY THE BOT!**\n\n"
+            f"🤖 The bot was too strong...\n\n"
+            f"🔄 Use /heal and try again!",
+            parse_mode='Markdown'
+        )
+        context.user_data.pop('bot_battle', None)
+        return
+    
+    # Update display
+    bot_battle['turn'] += 1
+    
+    text = (
+        f"⚔️ **BOT BATTLE — Turn {bot_battle['turn']}**\n\n"
+        f"👤 *You* | ❤️ {bot_battle['player_hp']}/{player['max_hp']}\n"
+        f"🤖 *Bot* | ❤️ {bot_battle['bot_hp']}/{bot_player['hp']}\n\n"
+        f"{action_text}\n"
+        f"{bot_action_text}\n\n"
+        f"⚔️ What will you do?"
+    )
+    
+    keyboard = [
+        [
+            InlineKeyboardButton("⚔️ Attack", callback_data="pvp_bot_attack"),
+            InlineKeyboardButton("🔮 Technique", callback_data="pvp_bot_technique")
+        ],
+        [
+            InlineKeyboardButton("🛡️ Defend", callback_data="pvp_bot_defend"),
+            InlineKeyboardButton("💨 Flee", callback_data="pvp_bot_flee")
+        ]
+    ]
+    reply_markup = InlineKeyboardMarkup(keyboard)
+    
+    await query.edit_message_text(text, reply_markup=reply_markup, parse_mode='Markdown')
 
 # ═══════════════════════════════════════════════════════════════
 # ADDITIONAL OWNER COMMANDS
@@ -944,7 +1195,7 @@ async def techniques_command(update: Update, context: ContextTypes.DEFAULT_TYPE)
     
     await update.effective_message.reply_text(text, parse_mode='Markdown')
 
-# ═══════════════════════════════════════════════════════════════
+# ═══════════���═══════════════════════════════════════════════════
 # ERROR HANDLER
 # ═══════════════════════════════════════════════════════════════
 
