@@ -627,10 +627,10 @@ async def rank_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         'Grade 1': '👑', 'Special Grade': '✨'
     }
     requirements = {
-        'Grade 3': {'level': 5, 'wins': 10, 'yen': 10000},
-        'Grade 2': {'level': 15, 'wins': 30, 'yen': 30000},
-        'Grade 1': {'level': 30, 'wins': 60, 'yen': 80000},
-        'Special Grade': {'level': 50, 'wins': 100, 'yen': 200000},
+        'Grade 3': {'level': 5, 'wins': 100, 'yen': 10000},
+        'Grade 2': {'level': 15, 'wins': 300, 'yen': 3000000},
+        'Grade 1': {'level': 30, 'wins': 600, 'yen': 800000000},
+        'Special Grade': {'level': 50, 'wins': 1000, 'yen': 200000000000},
     }
 
     current = player['rank']
