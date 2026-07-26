@@ -169,53 +169,79 @@ async def profile_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     )
     
     # Send character skin image if character is selected
-    if character:
-        try:
-            char_image = image_gen.generate_character_skin(character, player)
-            await update.effective_message.reply_photo(
-                photo=char_image,
-                caption=profile_text,
-                parse_mode='Markdown'
-            )
-        except Exception as e:
-            logger.error(f"Error generating character image: {e}")
-            await update.effective_message.reply_text(profile_text, parse_mode='Markdown')
-    else:
-        await update.effective_message.reply_text(profile_text, parse_mode='Markdown')
-
 async def characters_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Show available characters"""
+    """Show available characters (Page 1)"""
+    await send_character_page(update.effective_message, 0)
+
+
+async def send_character_page(message, page: int):
+    """Send a paginated character list"""
+
     characters = db.get_all_characters()
-    
-    text = "🎭 **Choose Your Sorcerer:**\n\n"
-    
-    for char in characters:
+
+    PER_PAGE = 10
+    total_pages = (len(characters) + PER_PAGE - 1) // PER_PAGE
+
+    # Keep page in range
+    page = max(0, min(page, total_pages - 1))
+
+    start = page * PER_PAGE
+    end = start + PER_PAGE
+
+    page_chars = characters[start:end]
+
+    text = (
+        f"🎭 Choose Your Sorcerer\n"
+        f"📄 Page {page + 1}/{total_pages}\n\n"
+    )
+
+    keyboard = []
+
+    for char in page_chars:
         text += (
-            f"**{char['name']}** ({char['grade']})\n"
+            f"{char['name']} ({char['grade']})\n"
             f"💬 *\"{char['quote']}\"*\n"
             f"⚔️ ATK: {char['attack']} | 🛡️ DEF: {char['defense']} | 💨 SPD: {char['speed']}\n"
             f"🔮 *Technique:* {char['technique']}\n"
             f"💰 *Cost:* ¥{format_yen(char['cost'])}\n\n"
         )
-    
-    keyboard = []
-    for char in characters:
-        keyboard.append([InlineKeyboardButton(
-            f"Select {char['name']}", 
-            callback_data=f"select_char_{char['id']}"
-        )])
-    
-    reply_markup = InlineKeyboardMarkup(keyboard)
-    await update.effective_message.reply_text(text, reply_markup=reply_markup, parse_mode='Markdown')
 
-async def battle_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Start PvE battle against cursed spirit"""
-    user = update.effective_user
-    player = db.get_player(user.id)
-    
-    if not player or not player['character_id']:
-        await update.effective_message.reply_text("❌ Choose a character first! Use /characters")
-        return
+        keyboard.append([
+            InlineKeyboardButton(
+                f"Select {char['name']}",
+                callback_data=f"select_char_{char['id']}"
+            )
+        ])
+
+    # Navigation buttons
+    nav = []
+
+    if page > 0:
+        nav.append(
+            InlineKeyboardButton(
+                "⬅ Previous",
+                callback_data=f"char_page_{page - 1}"
+            )
+        )
+
+    if page < total_pages - 1:
+        nav.append(
+            InlineKeyboardButton(
+                "Next ➡",
+                callback_data=f"char_page_{page + 1}"
+            )
+        )
+
+    if nav:
+        keyboard.append(nav)
+
+    reply_markup = InlineKeyboardMarkup(keyboard)
+
+    await message.reply_text(
+        text,
+        reply_markup=reply_markup,
+        parse_mode="Markdown"
+    )
     
     # Generate cursed spirit based on player level
     spirit = game.generate_cursed_spirit(player['level'])
