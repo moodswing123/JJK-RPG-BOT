@@ -324,6 +324,13 @@ class Database:
         cursor.execute("UPDATE players SET hp = ? WHERE user_id = ?", (hp, user_id))
         conn.commit()
     
+    def update_player_stat(self, user_id: int, stat: str, value: int):
+        """Update a player stat"""
+        conn = self.get_conn()
+        cursor = conn.cursor()
+        cursor.execute(f"UPDATE players SET {stat} = ? WHERE user_id = ?", (value, user_id))
+        conn.commit()
+    
     def heal_player(self, user_id: int) -> Optional[int]:
         conn = self.get_conn()
         cursor = conn.cursor()
@@ -373,6 +380,21 @@ class Database:
                 items.append(dict(item))
         
         return items
+    
+    def learn_technique(self, user_id: int, technique_name: str):
+        """Learn a technique and add it to player's techniques"""
+        conn = self.get_conn()
+        cursor = conn.cursor()
+        
+        cursor.execute("SELECT techniques FROM players WHERE user_id = ?", (user_id,))
+        techs = json.loads(cursor.fetchone()[0])
+        
+        if technique_name not in techs:
+            techs.append(technique_name)
+        
+        cursor.execute("UPDATE players SET techniques = ? WHERE user_id = ?", 
+                      (json.dumps(techs), user_id))
+        conn.commit()
     
     def claim_daily(self, user_id: int) -> Optional[Dict]:
         conn = self.get_conn()
@@ -429,6 +451,14 @@ class Database:
         conn = self.get_conn()
         cursor = conn.cursor()
         cursor.execute("SELECT * FROM shop_items WHERE id = ?", (item_id,))
+        row = cursor.fetchone()
+        return dict(row) if row else None
+    
+    def get_technique(self, tech_name: str) -> Optional[Dict]:
+        """Get technique information"""
+        conn = self.get_conn()
+        cursor = conn.cursor()
+        cursor.execute("SELECT * FROM techniques WHERE name = ?", (tech_name,))
         row = cursor.fetchone()
         return dict(row) if row else None
     
@@ -490,4 +520,3 @@ class Database:
             missions = cursor.fetchall()
         
         return [dict(row) for row in missions]
-      
