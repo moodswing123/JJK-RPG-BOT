@@ -1,0 +1,8 @@
+uploads = []
+generated = []
+
+[[outputs]]
+id = "CB4IVMB0cdS0dvYKEppu0"
+uri = "file://jjk_bot_fixed.zip"
+type = "unspecified"
+title = "JJK Bot (Fixed)"
