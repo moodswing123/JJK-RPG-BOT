@@ -1470,8 +1470,13 @@ async def use_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
 
-    # Handle Domain Expansion Blueprint with domain name
     full_args = ' '.join(context.args)
+
+    # Handle "equip domain" — route to the domain equip handler
+    if full_args.lower() in ("equip domain", "equipdomain"):
+        return await use_equip_domain_command(update, context)
+
+    # Handle Domain Expansion Blueprint with domain name
     domain_prefix = "domain expansion blueprint"
     if full_args.lower().startswith(domain_prefix):
         remainder = full_args[len(domain_prefix):].strip()
