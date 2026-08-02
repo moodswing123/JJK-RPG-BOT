@@ -10,7 +10,7 @@ load_dotenv()
 # Bot Configuration
 BOT_TOKEN = os.getenv('BOT_TOKEN')
 if not BOT_TOKEN:
-    raise RuntimeError("BOT_TOKEN environment variable is not set. Add it as a Replit Secret.")
+    raise RuntimeError("BOT_TOKEN environment variable is not set. Add it as a Secret.")
 
 OWNER_ID = int(os.getenv('OWNER_ID', '0'))
 
