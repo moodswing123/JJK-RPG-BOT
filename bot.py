@@ -22,6 +22,7 @@ from game_engine import GameEngine
 from image_generator import ImageGenerator
 from utils import is_owner, is_admin, format_yen
 from expansion_system import ExpansionSystem
+from web_auth import build_web_conversation
 
 logging.basicConfig(
     format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
@@ -3500,6 +3501,7 @@ def main():
     application = Application.builder().token(BOT_TOKEN).build()
 
     # ── General commands ──────────────────────────────────────
+    application.add_handler(build_web_conversation(db))
     application.add_handler(CommandHandler("start", start_command))
 
     # Profile aliases: /profile and /p

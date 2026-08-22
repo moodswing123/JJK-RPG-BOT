@@ -87,6 +87,15 @@ class Database:
                 )
             """)
             conn.execute("""
+                CREATE TABLE IF NOT EXISTS dashboard_credentials (
+                    user_id       BIGINT PRIMARY KEY REFERENCES players(user_id) ON DELETE CASCADE,
+                    web_username  TEXT NOT NULL UNIQUE,
+                    password_hash TEXT NOT NULL,
+                    created_at    TEXT NOT NULL,
+                    updated_at    TEXT NOT NULL
+                )
+            """)
+            conn.execute("""
                 CREATE TABLE IF NOT EXISTS characters (
                     id          INTEGER PRIMARY KEY,
                     name        TEXT,
@@ -657,6 +666,36 @@ class Database:
                 (username, username)
             ).fetchone()
             return self._parse_player(row) if row else None
+
+    def get_dashboard_credentials(self, user_id: int) -> Optional[Dict]:
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT user_id, web_username, password_hash, created_at, updated_at FROM dashboard_credentials WHERE user_id=%s",
+                (user_id,)
+            ).fetchone()
+            return dict(row) if row else None
+
+    def get_player_by_dashboard_username(self, web_username: str) -> Optional[Dict]:
+        with self._conn() as conn:
+            row = conn.execute(
+                """SELECT p.*, c.web_username, c.password_hash
+                   FROM dashboard_credentials c
+                   JOIN players p ON p.user_id=c.user_id
+                   WHERE LOWER(c.web_username)=LOWER(%s)""",
+                (web_username,)
+            ).fetchone()
+            return dict(row) if row else None
+
+    def save_dashboard_credentials(self, user_id: int, web_username: str, password_hash: str) -> bool:
+        now = datetime.utcnow().isoformat()
+        with self._conn() as conn:
+            conn.execute(
+                """INSERT INTO dashboard_credentials (user_id, web_username, password_hash, created_at, updated_at)
+                   VALUES (%s, %s, %s, %s, %s)
+                   ON CONFLICT (user_id) DO UPDATE SET web_username=%s, password_hash=%s, updated_at=%s""",
+                (user_id, web_username, password_hash, now, now, web_username, password_hash, now)
+            )
+            return True
 
     def get_all_players(self) -> List[Dict]:
         with self._conn() as conn:
