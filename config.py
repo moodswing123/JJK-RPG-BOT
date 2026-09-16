@@ -25,7 +25,7 @@ if not POSTGRES_URL:
     raise RuntimeError("POSTGRES_URL environment variable is not set. Add it as a Secret.")
 
 # Game Settings
-DAILY_REWARD_YEN = 1000
+DAILY_REWARD_YEN = 100000
 DAILY_REWARD_XP = 100
 HEAL_COST = 500
 
