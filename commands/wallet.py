@@ -5,6 +5,14 @@ monolithic bot entrypoint and reused by future command registration modules.
 """
 from telegram import Update
 from telegram.ext import ContextTypes
+import re
+
+
+def _safe_caption(text: str) -> str:
+    if len(text) <= 1024:
+        return text
+    plain = re.sub(r"[*_`~\[\]()\\]", "", text)
+    return plain[:1022].rstrip() + "…"
 
 
 def build_wallet_command(db, image_gen, format_yen):
@@ -29,7 +37,7 @@ def build_wallet_command(db, image_gen, format_yen):
         try:
             await update.effective_message.reply_photo(
                 photo=image_gen.generate_wallet_image(player),
-                caption=wallet_text,
+                caption=_safe_caption(wallet_text),
                 parse_mode="Markdown",
             )
         except Exception:

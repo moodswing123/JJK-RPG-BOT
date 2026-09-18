@@ -9,6 +9,7 @@ import asyncio
 import random
 import json
 import os
+import re
 import signal
 import sys
 from datetime import datetime
@@ -54,6 +55,23 @@ def _energy_bar(current: int, maximum: int, length: int = 15) -> str:
         return "░" * length
     filled = max(0, min(length, int(round(current / maximum * length))))
     return "█" * filled + "░" * (length - filled)
+
+
+TELEGRAM_CAPTION_LIMIT = 1024
+
+
+def _safe_telegram_caption(text: str) -> str:
+    """Keep photo captions within Telegram's 1024-character limit.
+
+    Long generated character/profile text is converted to plain text before
+    truncation so Markdown cannot be left with an unmatched delimiter.
+    Short captions remain byte-for-byte compatible with existing messages.
+    """
+    text = str(text or "")
+    if len(text) <= TELEGRAM_CAPTION_LIMIT:
+        return text
+    plain = re.sub(r"[*_`~\[\]()\\]", "", text)
+    return plain[:TELEGRAM_CAPTION_LIMIT - 2].rstrip() + "…"
 
 
 def _mark_ultimate_domain(player: dict, move: dict) -> dict:
@@ -739,7 +757,9 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         awakening_image = image_gen.generate_faction_awakening(player)
         await update.effective_message.reply_photo(
             photo=awakening_image,
-            caption=welcome_text + f"\n\n✨ Your assigned faction: **{player.get('faction', 'Sorcerer')}**",
+            caption=_safe_telegram_caption(
+                welcome_text + f"\n\n✨ Your assigned faction: **{player.get('faction', 'Sorcerer')}**"
+            ),
             reply_markup=InlineKeyboardMarkup(keyboard),
             parse_mode='Markdown'
         )
@@ -887,7 +907,7 @@ async def profile_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         try:
             char_image = image_gen.generate_character_skin(character, player)
             await update.effective_message.reply_photo(
-                photo=char_image, caption=profile_text, parse_mode='Markdown'
+                photo=char_image, caption=_safe_telegram_caption(profile_text), parse_mode='Markdown'
             )
             return
         except Exception as e:
@@ -964,7 +984,7 @@ async def characters_command(update: Update, context: ContextTypes.DEFAULT_TYPE)
     try:
         img = image_gen.generate_character_shop_display(char, player or {})
         await update.effective_message.reply_photo(
-            photo=img, caption=text, reply_markup=keyboard, parse_mode='Markdown'
+            photo=img, caption=_safe_telegram_caption(text), reply_markup=keyboard, parse_mode='Markdown'
         )
     except Exception as e:
         logger.error(f"Character image error: {e}")
@@ -988,13 +1008,13 @@ async def characters_page_callback(update: Update, context: ContextTypes.DEFAULT
     try:
         img = image_gen.generate_character_shop_display(char, player or {})
         await query.edit_message_media(
-            media=InputMediaPhoto(media=img, caption=text, parse_mode='Markdown'),
+            media=InputMediaPhoto(media=img, caption=_safe_telegram_caption(text), parse_mode='Markdown'),
             reply_markup=keyboard
         )
     except Exception as e:
         logger.error(f"Character page image error: {e}")
         try:
-            await query.edit_message_caption(caption=text, reply_markup=keyboard, parse_mode='Markdown')
+            await query.edit_message_caption(caption=_safe_telegram_caption(text), reply_markup=keyboard, parse_mode='Markdown')
         except Exception:
             await query.edit_message_text(text, reply_markup=keyboard, parse_mode='Markdown')
 
@@ -1691,7 +1711,7 @@ async def ch_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
             challenger, opponent, challenger_char, opponent_char, turn=1
         )
         await update.effective_message.reply_photo(
-            photo=battle_image, caption=text, reply_markup=keyboard, parse_mode='Markdown'
+            photo=battle_image, caption=_safe_telegram_caption(text), reply_markup=keyboard, parse_mode='Markdown'
         )
         try:
             challenge_gif = image_gen.generate_battle_gif(
@@ -1799,7 +1819,7 @@ async def pvp_bot_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     try:
         img = image_gen.generate_pvp_battle_display(player, bot_player, player_char, bot_char, turn=1)
-        await update.effective_message.reply_photo(photo=img, caption=text, parse_mode='Markdown')
+        await update.effective_message.reply_photo(photo=img, caption=_safe_telegram_caption(text), parse_mode='Markdown')
         try:
             intro_gif = image_gen.generate_battle_gif(
                 attacker_name=player.get('display_name') or 'You',
@@ -3513,7 +3533,7 @@ async def select_character(update: Update, context: ContextTypes.DEFAULT_TYPE, c
     )
 
     try:
-        await query.edit_message_caption(caption=caption, parse_mode='Markdown', reply_markup=None)
+        await query.edit_message_caption(caption=_safe_telegram_caption(caption), parse_mode='Markdown', reply_markup=None)
     except Exception:
         await query.edit_message_text(
             f"✅ **{character['name']}** selected! Use /p to see your stats.",
@@ -3551,7 +3571,7 @@ async def handle_purchase(update: Update, context: ContextTypes.DEFAULT_TYPE, it
         await query.edit_message_media(
             media=InputMediaPhoto(
                 media=image_gen.generate_elixir_image(item, player=player, quantity=1),
-                caption=text, parse_mode='Markdown'
+                caption=_safe_telegram_caption(text), parse_mode='Markdown'
             ),
             reply_markup=None
         )
@@ -3627,12 +3647,12 @@ async def handle_pvp_accept(update: Update, context: ContextTypes.DEFAULT_TYPE,
     try:
         img = image_gen.generate_pvp_battle_display(challenger, opponent, c_char, o_char, turn=1)
         await query.edit_message_media(
-            media=InputMediaPhoto(media=img, caption=battle_text, parse_mode='Markdown'),
+            media=InputMediaPhoto(media=img, caption=_safe_telegram_caption(battle_text), parse_mode='Markdown'),
             reply_markup=None
         )
     except Exception:
         try:
-            await query.edit_message_caption(caption=battle_text, parse_mode='Markdown', reply_markup=None)
+            await query.edit_message_caption(caption=_safe_telegram_caption(battle_text), parse_mode='Markdown', reply_markup=None)
         except Exception:
             await query.edit_message_text(battle_text, parse_mode='Markdown')
 
