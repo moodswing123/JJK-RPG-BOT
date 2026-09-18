@@ -76,13 +76,13 @@ def _safe_telegram_caption(text: str) -> str:
 
 
 def _character_image_source(character: dict, player: dict = None, shop: bool = False):
-    """Return configured URL first; retain generated art when no URL is set."""
+    """Generate the stat card, using a configured URL as its portrait artwork."""
     url = CHARACTER_IMAGE_URLS.get(character.get('id')) or character.get('image_url')
-    if isinstance(url, str) and url.strip().lower().startswith(('http://', 'https://')):
-        return url.strip()
+    if not isinstance(url, str) or not url.strip().lower().startswith(('http://', 'https://')):
+        url = None
     if shop:
-        return image_gen.generate_character_shop_display(character, player or {})
-    return image_gen.generate_character_skin(character, player or {})
+        return image_gen.generate_character_shop_display(character, player or {}, image_url=url)
+    return image_gen.generate_character_skin(character, player or {}, image_url=url)
 
 
 def _mark_ultimate_domain(player: dict, move: dict) -> dict:

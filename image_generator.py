@@ -4,10 +4,11 @@ Generates stylized character cards, battle scenes, and animated battle GIFs
 using PIL with JJK-themed dark cursed energy aesthetic.
 """
 
-from PIL import Image, ImageDraw, ImageFont, ImageFilter
+from PIL import Image, ImageDraw, ImageFont, ImageFilter, ImageOps
 import io
 import math
 import random
+from urllib.request import Request, urlopen
 from typing import Dict, Tuple, Optional, List
 
 
@@ -309,7 +310,23 @@ class ImageGenerator:
         buf.seek(0)
         return buf
 
-    def generate_character_skin(self, character: Dict, player: Dict) -> io.BytesIO:
+    def _paste_remote_portrait(self, img: Image.Image, url: str, box: Tuple[int, int, int, int]) -> bool:
+        """Paste a configured URL portrait into a generated stat card."""
+        try:
+            request = Request(url, headers={'User-Agent': 'JJK-RPG-BOT/1.0'})
+            with urlopen(request, timeout=8) as response:
+                raw = response.read(8 * 1024 * 1024)
+            portrait = Image.open(io.BytesIO(raw)).convert('RGB')
+            left, top, right, bottom = box
+            portrait = ImageOps.fit(portrait, (right - left, bottom - top), method=Image.Resampling.LANCZOS)
+            mask = Image.new('L', portrait.size, 0)
+            ImageDraw.Draw(mask).rounded_rectangle([0, 0, portrait.width - 1, portrait.height - 1], radius=12, fill=255)
+            img.paste(portrait, (left, top), mask)
+            return True
+        except Exception:
+            return False
+
+    def generate_character_skin(self, character: Dict, player: Dict, image_url: str = None) -> io.BytesIO:
         """Character card shown on /profile."""
         img = Image.new('RGB', (self.char_width, self.char_height), self.colors['bg'])
         draw = ImageDraw.Draw(img)
@@ -334,6 +351,8 @@ class ImageGenerator:
 
         # Portrait area
         self._character_portrait(draw, 18, 14, self.char_width-36, 200, character)
+        if image_url:
+            self._paste_remote_portrait(img, image_url, (18, 14, self.char_width - 18, 214))
 
         # Name banner
         name_y = 226
@@ -412,7 +431,7 @@ class ImageGenerator:
         buf.seek(0)
         return buf
 
-    def generate_character_shop_display(self, character: Dict, player: Dict) -> io.BytesIO:
+    def generate_character_shop_display(self, character: Dict, player: Dict, image_url: str = None) -> io.BytesIO:
         """Character card for /characters browser."""
         h = self.char_height + 80
         img = Image.new('RGB', (self.char_width, h), self.colors['bg'])
@@ -436,6 +455,8 @@ class ImageGenerator:
 
         # Portrait
         self._character_portrait(draw, 18, 14, self.char_width-36, 210, character)
+        if image_url:
+            self._paste_remote_portrait(img, image_url, (18, 14, self.char_width - 18, 224))
 
         # Name + grade
         draw.text((self.char_width//2, 238), character['name'],
