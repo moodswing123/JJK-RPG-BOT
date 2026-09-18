@@ -375,10 +375,12 @@ class ExpansionSystem:
             if not c:
                 return False, "Your clan could not be loaded. No data was deleted."
             members = c.get("members", [])
+            titles = c.get("member_titles", {})
             return True, (
                 f"🏯 **{c['name']}**\n"
                 f"👑 Leader: {c.get('leader_name', 'Unknown')}\n"
                 f"👥 Members: {len(members)}\n"
+                f"🏷️ Your title: {titles.get(str(user_id), 'Member')}\n"
                 f"💰 Treasury: ¥{c.get('treasury', 0):,}\n"
                 f"⭐ Level: {c.get('level', 1)}\n"
                 f"📜 {c.get('description', 'A clan of powerful sorcerers.')}"
@@ -400,6 +402,7 @@ class ExpansionSystem:
                 "leader_name": (self.db.get_player(user_id).get("display_name")
                                 if self.db and self.db.get_player(user_id) else "Leader"),
                 "members":     [user_id],
+                "member_titles": {str(user_id): "Leader"},
                 "treasury":    0,
                 "level":       1,
                 "description": f"The {value} clan stands strong.",
@@ -431,6 +434,7 @@ class ExpansionSystem:
                 return False, "Clan not found. Create one with `/clan create <name>`."
             if user_id not in c.setdefault("members", []):
                 c["members"].append(user_id)
+            c.setdefault("member_titles", {})[str(user_id)] = "Member"
             p["clan"] = cname_key
             if self.db:
                 self.db.set_player_clan(user_id, cname_key)
@@ -447,12 +451,14 @@ class ExpansionSystem:
                 c.setdefault("members", [])
                 if user_id in c["members"]:
                     c["members"].remove(user_id)
+                c.setdefault("member_titles", {}).pop(str(user_id), None)
                 # Never delete a clan automatically. Preserve its record even
                 # when its last member leaves, so crashes/restarts cannot
                 # destroy treasury, inventory, upgrades, or statistics.
                 if c.get("leader") == user_id and c["members"]:
                     # Transfer leadership
                     c["leader"] = c["members"][0]
+                    c.setdefault("member_titles", {})[str(c["leader"])] = "Leader"
                 self._persist_clan(c)
             p["clan"] = None
             if self.db:

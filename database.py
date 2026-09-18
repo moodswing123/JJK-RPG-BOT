@@ -212,6 +212,25 @@ class Database:
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_missions_user_date ON missions(user_id, date)"
             )
+            conn.execute(
+                "CREATE INDEX IF NOT EXISTS idx_players_leaderboard "
+                "ON players (level DESC, wins DESC, yen DESC, user_id ASC)"
+            )
+            # The retired Grade Upgrade Token used shop id 8. Remove only that
+            # stale item reference; all unrelated inventory entries remain.
+            rows = conn.execute("SELECT user_id, inventory FROM players").fetchall()
+            for row in rows:
+                try:
+                    inventory = json.loads(row['inventory'] or '[]')
+                except (TypeError, ValueError):
+                    continue
+                if isinstance(inventory, list) and 8 in inventory:
+                    cleaned = [item_id for item_id in inventory if item_id != 8]
+                    conn.execute("UPDATE players SET inventory=%s WHERE user_id=%s",
+                                 (json.dumps(cleaned), row['user_id']))
+            conn.execute(
+                "DELETE FROM shop_items WHERE LOWER(name) LIKE '%grade%upgrade%token%'"
+            )
             # Additive migrations preserve existing player, economy, and battle data.
             conn.execute("ALTER TABLE players ADD COLUMN IF NOT EXISTS faction TEXT")
             conn.execute("ALTER TABLE players ADD COLUMN IF NOT EXISTS last_active_at TEXT")
@@ -239,6 +258,7 @@ class Database:
                     leader BIGINT NOT NULL,
                     leader_name TEXT,
                     members JSONB NOT NULL DEFAULT '[]'::jsonb,
+                    member_titles JSONB NOT NULL DEFAULT '{}'::jsonb,
                     treasury BIGINT NOT NULL DEFAULT 0,
                     inventory JSONB NOT NULL DEFAULT '{}'::jsonb,
                     level INTEGER NOT NULL DEFAULT 1,
@@ -260,6 +280,7 @@ class Database:
                     created_at TEXT NOT NULL
                 )
             """)
+            conn.execute("ALTER TABLE clans ADD COLUMN IF NOT EXISTS member_titles JSONB NOT NULL DEFAULT '{}'::jsonb")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_clans_leader ON clans(leader)")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_clan_transactions_clan ON clan_transactions(clan_key)")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_players_active ON players(last_active_at DESC)")
@@ -1254,7 +1275,7 @@ class Database:
             result = []
             for row in rows:
                 value = dict(row)
-                for field, default in (('members', []), ('inventory', {}), ('upgrades', []), ('statistics', {})):
+                for field, default in (('members', []), ('member_titles', {}), ('inventory', {}), ('upgrades', []), ('statistics', {})):
                     if isinstance(value.get(field), str):
                         value[field] = json.loads(value[field] or json.dumps(default))
                 result.append(value)
@@ -1265,15 +1286,15 @@ class Database:
         with self._conn() as conn:
             conn.execute(
                 """INSERT INTO clans
-                   (clan_key,name,leader,leader_name,members,treasury,inventory,level,upgrades,statistics,description,created_at,updated_at)
-                   VALUES (%s,%s,%s,%s,%s::jsonb,%s,%s::jsonb,%s,%s::jsonb,%s::jsonb,%s,%s,%s)
+                   (clan_key,name,leader,leader_name,members,member_titles,treasury,inventory,level,upgrades,statistics,description,created_at,updated_at)
+                   VALUES (%s,%s,%s,%s,%s::jsonb,%s::jsonb,%s,%s::jsonb,%s,%s::jsonb,%s::jsonb,%s,%s,%s)
                    ON CONFLICT (clan_key) DO UPDATE SET
                    name=EXCLUDED.name, leader=EXCLUDED.leader, leader_name=EXCLUDED.leader_name,
-                   members=EXCLUDED.members, treasury=EXCLUDED.treasury, inventory=EXCLUDED.inventory,
+                   members=EXCLUDED.members, member_titles=EXCLUDED.member_titles, treasury=EXCLUDED.treasury, inventory=EXCLUDED.inventory,
                    level=EXCLUDED.level, upgrades=EXCLUDED.upgrades, statistics=EXCLUDED.statistics,
                    description=EXCLUDED.description, updated_at=EXCLUDED.updated_at""",
-                (clan['key'], clan['name'], clan['leader'], clan.get('leader_name', ''),
-                 json.dumps(clan.get('members', [])), int(clan.get('treasury', 0)),
+                (clan.get('key') or clan['clan_key'], clan['name'], clan['leader'], clan.get('leader_name', ''),
+                 json.dumps(clan.get('members', [])), json.dumps(clan.get('member_titles', {})), int(clan.get('treasury', 0)),
                  json.dumps(clan.get('inventory', {})), int(clan.get('level', 1)),
                  json.dumps(clan.get('upgrades', [])), json.dumps(clan.get('statistics', {})),
                  clan.get('description', ''), clan.get('created_at', now), now)

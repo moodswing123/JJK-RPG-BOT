@@ -97,7 +97,11 @@ class GameEngine:
         defense = max(0, int(target_power / 8.0))
         speed = max(1, int(player['speed'] * random.uniform(.82, .98)))
         max_hp_cap = player_max_hp if grade in ('Grade 1', 'Special Grade') else int(player_max_hp * .90)
-        spirit_hp = max(1, min(max_hp_cap, int(target_power * .30)))
+        hp_ratio = {'Grade 4': .30, 'Grade 3': .34, 'Grade 2': .44,
+                    'Grade 1': .52, 'Special Grade': .75}[grade]
+        cap_ratio = {'Grade 4': .35, 'Grade 3': .35, 'Grade 2': .27,
+                     'Grade 1': .23, 'Special Grade': .18}[grade]
+        spirit_hp = max(1, min(max_hp_cap, int(target_power * hp_ratio)))
         # Keep the established Special Grade reward value ('reward': 20000)
         # while scaling combat stats from the player's actual build.
         base_rewards = {'Grade 4': (1000, 50), 'Grade 3': (2000, 100),
@@ -108,6 +112,7 @@ class GameEngine:
             'id': random.randint(1000, 999999), 'name': random.choice(self.spirit_names[grade]),
             'grade': grade, 'hp': spirit_hp, 'max_hp': spirit_hp,
             'attack': attack, 'defense': defense, 'speed': speed,
+            'damage_cap_ratio': cap_ratio,
             'reward': reward, 'xp': xp,
         }
 
@@ -115,7 +120,8 @@ class GameEngine:
                          target_max_hp: int = None, technique_multiplier: float = 1.0,
                          attacker_level: int = 1, defender_level: int = 1,
                          attacker_modifiers: Dict = None,
-                         defender_modifiers: Dict = None) -> int:
+                         defender_modifiers: Dict = None,
+                         damage_cap_ratio: float = 0.35) -> int:
         """Diminishing-returns mitigation with controlled variance and critical hits."""
         effective_attack = max(1.0, float(attacker_atk) * max(.1, float(technique_multiplier)))
         attacker_modifiers = attacker_modifiers or {}
@@ -135,7 +141,7 @@ class GameEngine:
         damage *= max(0.0, 1.0 - min(0.5, float(defender_modifiers.get('damage_reduction', 0))))
         result = max(1, int(damage))
         if target_max_hp and target_max_hp > 0:
-            result = min(result, max(1, int(target_max_hp * .35)))
+            result = min(result, max(1, int(target_max_hp * max(.10, min(.60, damage_cap_ratio)))))
         return result
 
     def calculate_pvp_damage(self, attacker: Dict, defender: Dict, move: str) -> Dict:

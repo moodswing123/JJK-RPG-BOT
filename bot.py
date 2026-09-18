@@ -64,6 +64,7 @@ def _mark_ultimate_domain(player: dict, move: dict) -> dict:
     if player.get('character_id') in (4, 5, 25) and 'domain' in name:
         move = dict(move)
         move['ultimate_domain'] = True
+        move['instant_defeat'] = True
         move['damage_override'] = ULTIMATE_DOMAIN_DAMAGE
     return move
 
@@ -545,11 +546,16 @@ async def clan_donate_command(update: Update, context: ContextTypes.DEFAULT_TYPE
         await update.effective_message.reply_text("Usage: /clan donate <amount> @member")
         return
     try:
-        amount = int(context.args[0])
+        amount_index = next(i for i, value in enumerate(context.args) if value.lstrip('-').isdigit())
+        amount = int(context.args[amount_index])
     except ValueError:
         await update.effective_message.reply_text("Donation amount must be a positive number.")
         return
-    recipient = db.get_user_by_username(context.args[1].lstrip("@"))
+    except StopIteration:
+        await update.effective_message.reply_text("Donation amount must be a positive number.")
+        return
+    recipient_arg = next((value for i, value in enumerate(context.args) if i != amount_index), "")
+    recipient = db.get_user_by_username(recipient_arg.lstrip("@"))
     if not recipient:
         await update.effective_message.reply_text("❌ Recipient player not found.")
         return
@@ -1115,7 +1121,8 @@ async def _handle_pve_move(update, context, player, battle, move_input: str):
                                        target_max_hp=spirit['hp'],
                                        attacker_level=player.get('level', 1),
                                        attacker_modifiers=attack_mod,
-                                       defender_modifiers=defend_mod)
+                                       defender_modifiers=defend_mod,
+                                       damage_cap_ratio=spirit.get('damage_cap_ratio', .35))
         damage, expansion_text = expansion.combat_effect(user.id, move['name'], damage)
     battle['result'] = battle_result.value
     action_text = f"🌀 **{move['name']}** — {damage} damage!"
@@ -1126,7 +1133,10 @@ async def _handle_pve_move(update, context, player, battle, move_input: str):
         new_ce = db.update_cursed_energy(user.id, -ce_cost)
         player['cursed_energy'] = new_ce
 
-    battle['spirit_hp'] -= damage
+    if move.get('instant_defeat'):
+        battle['spirit_hp'] = 0
+    else:
+        battle['spirit_hp'] -= damage
 
     # Send battle GIF
     try:
@@ -1271,7 +1281,10 @@ async def _handle_bot_battle_move(update, context, player, battle, move_input: s
         new_ce = db.update_cursed_energy(user.id, -ce_cost)
         player['cursed_energy'] = new_ce
 
-    battle['bot_hp'] -= damage
+    if move.get('instant_defeat'):
+        battle['bot_hp'] = 0
+    else:
+        battle['bot_hp'] -= damage
 
     # Send battle GIF
     try:
