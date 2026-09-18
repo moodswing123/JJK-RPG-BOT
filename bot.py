@@ -21,7 +21,8 @@ from telegram.ext import (
 from config import (BOT_TOKEN, OWNER_ID, ADMIN_IDS, MAX_LEVEL,
                     BOT_ATTACK_MULTIPLIER, BOT_DEFENSE_MULTIPLIER,
                     BOT_SPEED_MULTIPLIER, BOT_CE_MULTIPLIER,
-                    BOT_DAMAGE_MULTIPLIER, ULTIMATE_DOMAIN_DAMAGE)
+                    BOT_DAMAGE_MULTIPLIER, ULTIMATE_DOMAIN_DAMAGE,
+                    ULTIMATE_DOMAIN_COOLDOWN_SECONDS)
 from database import Database
 from game_engine import BattleResult, GameEngine
 from image_generator import ImageGenerator
@@ -65,6 +66,18 @@ def _mark_ultimate_domain(player: dict, move: dict) -> dict:
         move['ultimate_domain'] = True
         move['damage_override'] = ULTIMATE_DOMAIN_DAMAGE
     return move
+
+
+def _combat_modifiers(attacker: dict, defender: dict, move: dict = None):
+    """Combine character passives with bounded move-specific interactions."""
+    attack_mod = dict(game.character_modifiers(attacker))
+    defend_mod = dict(game.character_modifiers(defender))
+    move_name = str((move or {}).get('name') or '').lower()
+    if attacker.get('character_id') == 5 and ('cleave' in move_name or 'world cutting' in move_name):
+        attack_mod['defense_penetration'] = min(.35, attack_mod.get('defense_penetration', 0) + .10)
+    if attacker.get('character_id') == 25 and ('star platinum' in move_name or 'ora ora' in move_name):
+        attack_mod['crit_bonus'] = min(.10, attack_mod.get('crit_bonus', 0) + .02)
+    return attack_mod, defend_mod
 
 def _resolve_move(player: dict, move_input: str):
     """
@@ -1077,6 +1090,11 @@ async def _handle_pve_move(update, context, player, battle, move_input: str):
     if move.get('ultimate_domain') and battle.get('player_hp', player.get('hp', 0)) <= 0:
         await update.effective_message.reply_text("❌ A defeated player cannot activate a domain.")
         return
+    if move.get('ultimate_domain'):
+        remaining = db.get_domain_cooldown(user.id)
+        if remaining:
+            await update.effective_message.reply_text(f"⏳ Domain cooldown active: {remaining}s remaining.")
+            return
     if ce_cost > 0 and not battle.get('unlimited_ce') and player['cursed_energy'] < ce_cost:
         await update.effective_message.reply_text(
             f"❌ Not enough cursed energy!\n"
@@ -1085,14 +1103,19 @@ async def _handle_pve_move(update, context, player, battle, move_input: str):
         return
 
     if move.get('ultimate_domain'):
+        db.set_domain_cooldown(user.id, ULTIMATE_DOMAIN_COOLDOWN_SECONDS)
         damage = move['damage_override']
         battle_result = BattleResult.INSTANT_DEFEAT
         expansion_text = "Ultimate domain confirmed — the enemy is defeated instantly."
     else:
         battle_result = BattleResult.VICTORY
         dmg_mult = move.get('damage_multiplier', move.get('dmg_mult', 1.0))
+        attack_mod, defend_mod = _combat_modifiers(player, spirit, move)
         damage = game.calculate_damage(int(player['attack'] * dmg_mult), spirit['defense'],
-                                       target_max_hp=spirit['hp'])
+                                       target_max_hp=spirit['hp'],
+                                       attacker_level=player.get('level', 1),
+                                       attacker_modifiers=attack_mod,
+                                       defender_modifiers=defend_mod)
         damage, expansion_text = expansion.combat_effect(user.id, move['name'], damage)
     battle['result'] = battle_result.value
     action_text = f"🌀 **{move['name']}** — {damage} damage!"
@@ -1162,8 +1185,10 @@ async def _handle_pve_move(update, context, player, battle, move_input: str):
         return
 
     # Spirit counterattacks
+    _, player_def_mod = _combat_modifiers(spirit, player)
     spirit_damage = game.calculate_damage(spirit['attack'], player['defense'],
-                                          target_max_hp=player['max_hp'])
+                                          target_max_hp=player['max_hp'],
+                                          defender_modifiers=player_def_mod)
     battle['player_hp'] -= spirit_damage
     battle['turn'] += 1
 
@@ -1210,6 +1235,11 @@ async def _handle_bot_battle_move(update, context, player, battle, move_input: s
     if move.get('ultimate_domain') and battle.get('player_hp', player.get('hp', 0)) <= 0:
         await update.effective_message.reply_text("❌ A defeated player cannot activate a domain.")
         return
+    if move.get('ultimate_domain'):
+        remaining = db.get_domain_cooldown(user.id)
+        if remaining:
+            await update.effective_message.reply_text(f"⏳ Domain cooldown active: {remaining}s remaining.")
+            return
     if ce_cost > 0 and not battle.get('unlimited_ce') and player['cursed_energy'] < ce_cost:
         await update.effective_message.reply_text(
             f"❌ Not enough cursed energy! Need: {ce_cost} | Have: {player['cursed_energy']}"
@@ -1217,16 +1247,20 @@ async def _handle_bot_battle_move(update, context, player, battle, move_input: s
         return
 
     if move.get('ultimate_domain'):
+        db.set_domain_cooldown(user.id, ULTIMATE_DOMAIN_COOLDOWN_SECONDS)
         damage = move['damage_override']
         battle_result = BattleResult.INSTANT_DEFEAT
         expansion_text = "Ultimate domain confirmed — the bot is defeated instantly."
     else:
         battle_result = BattleResult.VICTORY
         dmg_mult = move.get('damage_multiplier', move.get('dmg_mult', 1.0))
+        attack_mod, defend_mod = _combat_modifiers(player, bot_player, move)
         damage = game.calculate_damage(int(player['attack'] * dmg_mult), bot_player['defense'],
                                        target_max_hp=bot_player['max_hp'],
                                        attacker_level=player.get('level', 1),
-                                       defender_level=bot_player.get('level', 1))
+                                       defender_level=bot_player.get('level', 1),
+                                       attacker_modifiers=attack_mod,
+                                       defender_modifiers=defend_mod)
         damage, expansion_text = expansion.combat_effect(user.id, move['name'], damage)
     battle['result'] = battle_result.value
     action_text = f"🌀 **{move['name']}** — {damage} damage!"
@@ -1284,13 +1318,24 @@ async def _handle_bot_battle_move(update, context, player, battle, move_input: s
         return
 
     # Bot attacks back
-    bot_actions = ['attack', 'attack', 'attack', 'defend']
-    bot_choice = random.choice(bot_actions)
+    bot_hp_ratio = battle['bot_hp'] / max(1, bot_player['max_hp'])
+    player_hp_ratio = battle['player_hp'] / max(1, player['max_hp'])
+    if bot_hp_ratio < 0.30:
+        bot_choice = 'defend' if random.random() < 0.55 else 'attack'
+    elif player_hp_ratio < 0.25:
+        bot_choice = 'attack'
+    elif bot_player['cursed_energy'] < 20:
+        bot_choice = 'attack'
+    else:
+        bot_choice = random.choice(['attack', 'attack', 'attack', 'defend'])
     if bot_choice == 'attack':
+        bot_attack_mod, player_defend_mod = _combat_modifiers(bot_player, player)
         bot_dmg = int(game.calculate_damage(bot_player['attack'], player['defense'],
                                             target_max_hp=player['max_hp'],
                                             attacker_level=bot_player.get('level', 1),
-                                            defender_level=player.get('level', 1)) * BOT_DAMAGE_MULTIPLIER)
+                                            defender_level=player.get('level', 1),
+                                            attacker_modifiers=bot_attack_mod,
+                                            defender_modifiers=player_defend_mod) * BOT_DAMAGE_MULTIPLIER)
         bot_dmg = max(1, bot_dmg)
         bot_text = f"🤖 Bot used **Basic Attack** for {bot_dmg} damage!"
     else:
@@ -1387,17 +1432,28 @@ async def _resolve_pvp_round(update, context, battle, p1, p2, p1_tag, p2_tag):
         defender_max_hp = battle['player2_max_hp'] if attacker is p1 else battle['player1_max_hp']
         move, _ = _resolve_move(attacker, move_name)
         if not move:
+            attack_mod, defend_mod = _combat_modifiers(attacker, defender)
             dmg = game.calculate_damage(attacker['attack'], defender['defense'],
-                                        target_max_hp=defender_max_hp)
+                                        target_max_hp=defender_max_hp,
+                                        attacker_modifiers=attack_mod,
+                                        defender_modifiers=defend_mod)
             return dmg, 0, "⚔️ Basic Attack"
         ce_cost = move.get('ce_cost', move.get('energy_cost', 0))
         if ce_cost > ce:
+            attack_mod, defend_mod = _combat_modifiers(attacker, defender)
             dmg = game.calculate_damage(attacker['attack'], defender['defense'],
-                                        target_max_hp=defender_max_hp)
+                                        target_max_hp=defender_max_hp,
+                                        attacker_modifiers=attack_mod,
+                                        defender_modifiers=defend_mod)
             return dmg, 0, "⚔️ Basic Attack *(no CE — fell back)*"
         dmg_mult = move.get('damage_multiplier', move.get('dmg_mult', 1.0))
+        attack_mod, defend_mod = _combat_modifiers(attacker, defender, move)
         dmg = game.calculate_damage(int(attacker['attack'] * dmg_mult), defender['defense'],
-                                    target_max_hp=defender_max_hp)
+                                    target_max_hp=defender_max_hp,
+                                    attacker_level=attacker.get('level', 1),
+                                    defender_level=defender.get('level', 1),
+                                    attacker_modifiers=attack_mod,
+                                    defender_modifiers=defend_mod)
         dmg, expansion_text = expansion.combat_effect(attacker['user_id'], move['name'], dmg)
         label = f"🌀 {move['name']}"
         if expansion_text:
@@ -2375,6 +2431,11 @@ async def _apply_item_use(update, player, user_id, item, context=None):
         xp_gained = effect.get('xp', 0)
         ce_perm = effect.get('ce_permanent', 0)
 
+        if effect.get('full_restore_hp'):
+            actual = max(0, player['max_hp'] - player['hp'])
+            db.update_hp(user_id, player['max_hp'])
+            results.append(f"❤️ +{actual} HP (fully restored)")
+
         if hp_gained:
             new_hp = min(player['max_hp'], player['hp'] + hp_gained)
             actual = new_hp - player['hp']
@@ -2401,7 +2462,7 @@ async def _apply_item_use(update, player, user_id, item, context=None):
         else:
             ce_str = ""
 
-        if 'hp' in effect and effect['hp'] > 0:
+        if ('hp' in effect and effect['hp'] > 0) or effect.get('full_restore_hp'):
             hp_str = f"\n❤️ HP: {refreshed['hp']}/{refreshed['max_hp']} [{_energy_bar(refreshed['hp'], refreshed['max_hp'])}]"
         else:
             hp_str = ""

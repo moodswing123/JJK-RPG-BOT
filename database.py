@@ -192,6 +192,13 @@ class Database:
                     created_at  TEXT
                 )
             """)
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS domain_cooldowns (
+                    user_id BIGINT PRIMARY KEY,
+                    ready_at TEXT NOT NULL,
+                    updated_at TEXT NOT NULL
+                )
+            """)
             conn.execute(
                 "CREATE INDEX IF NOT EXISTS idx_pvp_chat_status ON pvp_battles(chat_id, status)"
             )
@@ -263,6 +270,12 @@ class Database:
                            use_description='Use /use Cursed Energy Potion before a battle to get unlimited CE for that battle.'
                            WHERE id=4""",
                          (json.dumps({'battle_unlimited_ce': 1}),))
+            conn.execute("""UPDATE shop_items SET
+                           description='Fully restores HP',
+                           effect=%s,
+                           use_description='Use /use Health Potion to fully restore your HP.'
+                           WHERE id=5""",
+                         (json.dumps({'full_restore_hp': 1}),))
 
     # ───────────────────────────────────────────────
     # SEED DATA
@@ -1124,6 +1137,32 @@ class Database:
             conn.execute("UPDATE players SET yen=yen-1500000 WHERE user_id=%s", (user_id,))
             conn.execute("UPDATE user_domains SET equipped=1 WHERE user_id=%s", (user_id,))
         return True
+
+    def get_domain_cooldown(self, user_id: int) -> int:
+        """Return remaining cooldown seconds, or zero when the domain is ready."""
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT ready_at FROM domain_cooldowns WHERE user_id=%s", (user_id,)
+            ).fetchone()
+        if not row:
+            return 0
+        try:
+            remaining = (datetime.fromisoformat(str(row['ready_at'])) - datetime.now()).total_seconds()
+            return max(0, int(remaining + 0.999))
+        except (TypeError, ValueError):
+            return 0
+
+    def set_domain_cooldown(self, user_id: int, seconds: int) -> None:
+        now = datetime.now()
+        ready_at = now + timedelta(seconds=max(0, int(seconds)))
+        with self._conn() as conn:
+            conn.execute(
+                """INSERT INTO domain_cooldowns (user_id,ready_at,updated_at)
+                   VALUES (%s,%s,%s)
+                   ON CONFLICT (user_id) DO UPDATE SET ready_at=EXCLUDED.ready_at,
+                   updated_at=EXCLUDED.updated_at""",
+                (user_id, ready_at.isoformat(), now.isoformat())
+            )
 
     # ───────────────────────────────────────────────
     # CHARACTER METHODS

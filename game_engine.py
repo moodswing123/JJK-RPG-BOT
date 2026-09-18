@@ -6,7 +6,9 @@ from typing import Dict
 
 from config import (
     MAX_LEVEL, DAMAGE_VARIANCE_MIN, DAMAGE_VARIANCE_MAX,
-    CRIT_CHANCE, CRIT_MULTIPLIER,
+    CRIT_CHANCE, CRIT_MULTIPLIER, SUKUNA_DAMAGE_MULTIPLIER,
+    SUKUNA_DEFENSE_PENETRATION, GOJO_DAMAGE_REDUCTION,
+    GOJO_DODGE_CHANCE, JOJO_CRIT_BONUS,
 )
 
 
@@ -28,6 +30,28 @@ class GameEngine:
             'Grade 1': ['Hanami Clone', 'Jogo Fragment', 'Dagon Shell', 'Mahito Echo'],
             'Special Grade': ["Sukuna's Finger", "Geto's Uzumaki Remnant", 'Special Grade Vengeful Spirit'],
         }
+
+    @staticmethod
+    def character_modifiers(player: Dict) -> Dict:
+        """Return bounded passives while preserving distinct character identity."""
+        cid = player.get('character_id')
+        if cid == 5:
+            return {'damage_multiplier': SUKUNA_DAMAGE_MULTIPLIER,
+                    'defense_penetration': SUKUNA_DEFENSE_PENETRATION,
+                    'damage_reduction': 0.0, 'crit_bonus': 0.0,
+                    'dodge_chance': 0.0, 'passive': 'King of Curses'}
+        if cid == 4:
+            return {'damage_multiplier': 1.0, 'defense_penetration': 0.0,
+                    'damage_reduction': GOJO_DAMAGE_REDUCTION,
+                    'crit_bonus': 0.0, 'dodge_chance': GOJO_DODGE_CHANCE,
+                    'passive': 'Limitless'}
+        if cid == 25:
+            return {'damage_multiplier': 1.0, 'defense_penetration': 0.0,
+                    'damage_reduction': 0.0, 'crit_bonus': JOJO_CRIT_BONUS,
+                    'dodge_chance': 0.0, 'passive': 'Star Platinum Precision'}
+        return {'damage_multiplier': 1.0, 'defense_penetration': 0.0,
+                'damage_reduction': 0.0, 'crit_bonus': 0.0,
+                'dodge_chance': 0.0, 'passive': None}
 
     @staticmethod
     def _player_power(player: Dict) -> float:
@@ -89,15 +113,26 @@ class GameEngine:
 
     def calculate_damage(self, attacker_atk: int, defender_def: int,
                          target_max_hp: int = None, technique_multiplier: float = 1.0,
-                         attacker_level: int = 1, defender_level: int = 1) -> int:
+                         attacker_level: int = 1, defender_level: int = 1,
+                         attacker_modifiers: Dict = None,
+                         defender_modifiers: Dict = None) -> int:
         """Diminishing-returns mitigation with controlled variance and critical hits."""
         effective_attack = max(1.0, float(attacker_atk) * max(.1, float(technique_multiplier)))
-        defense = max(0.0, float(defender_def))
+        attacker_modifiers = attacker_modifiers or {}
+        defender_modifiers = defender_modifiers or {}
+        dodge_chance = max(0.0, min(0.20, float(defender_modifiers.get('dodge_chance', 0))))
+        if dodge_chance and random.random() < dodge_chance:
+            return 0
+        penetration = max(0.0, min(0.35, float(attacker_modifiers.get('defense_penetration', 0))))
+        defense = max(0.0, float(defender_def) * (1.0 - penetration))
         defense_ratio = defense / (defense + effective_attack * 1.35)
         damage = effective_attack * (1.0 - defense_ratio)
         damage *= random.uniform(DAMAGE_VARIANCE_MIN, DAMAGE_VARIANCE_MAX)
-        if random.random() < min(.15, CRIT_CHANCE + max(0, attacker_level - defender_level) * .001):
+        crit_bonus = max(0.0, float(attacker_modifiers.get('crit_bonus', 0)))
+        if random.random() < min(.15, CRIT_CHANCE + crit_bonus + max(0, attacker_level - defender_level) * .001):
             damage *= CRIT_MULTIPLIER
+        damage *= max(0.5, float(attacker_modifiers.get('damage_multiplier', 1.0)))
+        damage *= max(0.0, 1.0 - min(0.5, float(defender_modifiers.get('damage_reduction', 0))))
         result = max(1, int(damage))
         if target_max_hp and target_max_hp > 0:
             result = min(result, max(1, int(target_max_hp * .35)))

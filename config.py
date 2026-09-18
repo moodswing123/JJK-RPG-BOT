@@ -71,6 +71,13 @@ DAMAGE_VARIANCE_MIN = 0.90
 DAMAGE_VARIANCE_MAX = 1.10
 CRIT_CHANCE = 0.05
 CRIT_MULTIPLIER = 1.60
+# Top-tier character passives and persistent ultimate-domain cooldown.
+SUKUNA_DAMAGE_MULTIPLIER = 1.10
+SUKUNA_DEFENSE_PENETRATION = 0.12
+GOJO_DAMAGE_REDUCTION = 0.12
+GOJO_DODGE_CHANCE = 0.08
+JOJO_CRIT_BONUS = 0.03
+ULTIMATE_DOMAIN_COOLDOWN_SECONDS = 300
 # Explicit user-requested ultimate-domain display/effect value. This is only
 # used by the validated Sukuna/Gojo PvE and practice-bot domain moves.
 ULTIMATE_DOMAIN_DAMAGE = 999999999
