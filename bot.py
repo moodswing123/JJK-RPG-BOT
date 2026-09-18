@@ -23,6 +23,7 @@ from config import (BOT_TOKEN, OWNER_ID, ADMIN_IDS, MAX_LEVEL,
                     BOT_ATTACK_MULTIPLIER, BOT_DEFENSE_MULTIPLIER,
                     BOT_SPEED_MULTIPLIER, BOT_CE_MULTIPLIER,
                     BOT_DAMAGE_MULTIPLIER, ULTIMATE_DOMAIN_DAMAGE,
+                    CHARACTER_IMAGE_URLS,
                     ULTIMATE_DOMAIN_COOLDOWN_SECONDS)
 from database import Database
 from game_engine import BattleResult, GameEngine
@@ -72,6 +73,16 @@ def _safe_telegram_caption(text: str) -> str:
         return text
     plain = re.sub(r"[*_`~\[\]()\\]", "", text)
     return plain[:TELEGRAM_CAPTION_LIMIT - 2].rstrip() + "…"
+
+
+def _character_image_source(character: dict, player: dict = None, shop: bool = False):
+    """Return configured URL first; retain generated art when no URL is set."""
+    url = CHARACTER_IMAGE_URLS.get(character.get('id')) or character.get('image_url')
+    if isinstance(url, str) and url.strip().lower().startswith(('http://', 'https://')):
+        return url.strip()
+    if shop:
+        return image_gen.generate_character_shop_display(character, player or {})
+    return image_gen.generate_character_skin(character, player or {})
 
 
 def _mark_ultimate_domain(player: dict, move: dict) -> dict:
@@ -905,7 +916,7 @@ async def profile_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     if character:
         try:
-            char_image = image_gen.generate_character_skin(character, player)
+            char_image = _character_image_source(character, player)
             await update.effective_message.reply_photo(
                 photo=char_image, caption=_safe_telegram_caption(profile_text), parse_mode='Markdown'
             )
@@ -982,7 +993,7 @@ async def characters_command(update: Update, context: ContextTypes.DEFAULT_TYPE)
     text, keyboard, char = _build_char_page(characters, 0, player)
 
     try:
-        img = image_gen.generate_character_shop_display(char, player or {})
+        img = _character_image_source(char, player or {}, shop=True)
         await update.effective_message.reply_photo(
             photo=img, caption=_safe_telegram_caption(text), reply_markup=keyboard, parse_mode='Markdown'
         )
@@ -1006,7 +1017,7 @@ async def characters_page_callback(update: Update, context: ContextTypes.DEFAULT
     text, keyboard, char = _build_char_page(characters, page, player)
 
     try:
-        img = image_gen.generate_character_shop_display(char, player or {})
+        img = _character_image_source(char, player or {}, shop=True)
         await query.edit_message_media(
             media=InputMediaPhoto(media=img, caption=_safe_telegram_caption(text), parse_mode='Markdown'),
             reply_markup=keyboard

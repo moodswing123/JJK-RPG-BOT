@@ -80,4 +80,34 @@ JOJO_CRIT_BONUS = 0.03
 ULTIMATE_DOMAIN_COOLDOWN_SECONDS = 300
 ULTIMATE_DOMAIN_DAMAGE = 99999999
 # Explicit user-requested ultimate-domain display/effect value. This is only
-# used by the validated Sukuna/Gojo PvE and practice-bot domain moves.
+# used by validated Sukuna/Gojo PvE, practice-bot, and PvP domain moves.
+
+# Optional replacement art for every character. Empty values intentionally
+# fall back to the existing generated images.
+CHARACTER_IMAGE_URLS = {
+    1: os.getenv('CHARACTER_IMAGE_URL_YUJI_ITADORI', '').strip(),
+    2: os.getenv('CHARACTER_IMAGE_URL_MEGUMI_FUSHIGURO', '').strip(),
+    3: os.getenv('CHARACTER_IMAGE_URL_NOBARA_KUGISAKI', '').strip(),
+    4: os.getenv('CHARACTER_IMAGE_URL_SATORU_GOJO', '').strip(),
+    5: os.getenv('CHARACTER_IMAGE_URL_RYOMEN_SUKUNA', '').strip(),
+    6: os.getenv('CHARACTER_IMAGE_URL_YUTA_OKKOTSU', '').strip(),
+    7: os.getenv('CHARACTER_IMAGE_URL_KINJI_HAKARI', '').strip(),
+    8: os.getenv('CHARACTER_IMAGE_URL_AOI_TODO', '').strip(),
+    9: os.getenv('CHARACTER_IMAGE_URL_CHOSO', '').strip(),
+    10: os.getenv('CHARACTER_IMAGE_URL_HIROMI_HIGURUMA', '').strip(),
+    11: os.getenv('CHARACTER_IMAGE_URL_MAKI_ZENIN', '').strip(),
+    12: os.getenv('CHARACTER_IMAGE_URL_TOGE_INUMAKI', '').strip(),
+    13: os.getenv('CHARACTER_IMAGE_URL_PANDA', '').strip(),
+    14: os.getenv('CHARACTER_IMAGE_URL_JOGO', '').strip(),
+    15: os.getenv('CHARACTER_IMAGE_URL_MAHITO', '').strip(),
+    16: os.getenv('CHARACTER_IMAGE_URL_DAGON', '').strip(),
+    17: os.getenv('CHARACTER_IMAGE_URL_HANAMI', '').strip(),
+    18: os.getenv('CHARACTER_IMAGE_URL_JUNPEI_YOSHINO', '').strip(),
+    19: os.getenv('CHARACTER_IMAGE_URL_ARATA_NITTA', '').strip(),
+    20: os.getenv('CHARACTER_IMAGE_URL_KENTO_NANAMI', '').strip(),
+    21: os.getenv('CHARACTER_IMAGE_URL_SHOKO_IEIRI', '').strip(),
+    22: os.getenv('CHARACTER_IMAGE_URL_MITSUKI_BAKUGO_PARALLEL', '').strip(),
+    23: os.getenv('CHARACTER_IMAGE_URL_SUKUNA_S_VESSEL_ANCIENT', '').strip(),
+    24: os.getenv('CHARACTER_IMAGE_URL_GETO_CURSED', '').strip(),
+    25: os.getenv('CHARACTER_IMAGE_URL_JOJO', '').strip(),
+}
