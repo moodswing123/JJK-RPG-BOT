@@ -257,6 +257,12 @@ class Database:
             # Safe cleanup of the retired grade token shop row. Player records,
             # ranks, and all unrelated inventory rows remain untouched.
             conn.execute("DELETE FROM shop_items WHERE id=8")
+            conn.execute("""UPDATE shop_items SET
+                           description='Restores unlimited cursed energy for one battle',
+                           effect=%s,
+                           use_description='Use /use Cursed Energy Potion before a battle to get unlimited CE for that battle.'
+                           WHERE id=4""",
+                         (json.dumps({'battle_unlimited_ce': 1}),))
 
     # ───────────────────────────────────────────────
     # SEED DATA

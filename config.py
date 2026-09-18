@@ -71,3 +71,6 @@ DAMAGE_VARIANCE_MIN = 0.90
 DAMAGE_VARIANCE_MAX = 1.10
 CRIT_CHANCE = 0.05
 CRIT_MULTIPLIER = 1.60
+# Explicit user-requested ultimate-domain display/effect value. This is only
+# used by the validated Sukuna/Gojo PvE and practice-bot domain moves.
+ULTIMATE_DOMAIN_DAMAGE = 999999999

@@ -29,6 +29,7 @@ def build_battle_commands(db, game, format_yen):
             "turn": 1,
             "player_hp": player["hp"],
             "spirit_hp": spirit["hp"],
+            "unlimited_ce": bool(context.user_data.pop("unlimited_ce_battles", 0)),
         }
         char = db.get_character(player["character_id"])
         attacks = char.get("attacks", []) if char else []
@@ -37,8 +38,9 @@ def build_battle_commands(db, game, format_yen):
             "👹 **CURSED SPIRIT APPEARS!**\n\n"
             f"*{spirit['name']}* (Grade {spirit['grade']})\n"
             f"❤️ HP: {spirit['hp']}\n"
-            f"⚔️ ATK: {spirit['attack']}\n"
-            f"🛡️ DEF: {spirit['defense']}\n\n"
+            f"⚔️ ATK: {spirit['attack']} | 🛡️ DEF: {spirit['defense']} | 💨 SPD: {spirit.get('speed', 0)}\n\n"
+            f"**YOU**\n❤️ HP: {player['hp']}/{player['max_hp']} | ⚡ CE: {player['cursed_energy']}/{player['max_cursed_energy']}\n"
+            f"⚔️ ATK: {player['attack']} | 🛡️ DEF: {player['defense']} | 💨 SPD: {player['speed']}\n\n"
             f"💰 *Reward:* ¥{format_yen(spirit['reward'])}\n"
             f"⭐ *XP:* {spirit['xp']}\n\n"
             f"{'━' * 22}\n"

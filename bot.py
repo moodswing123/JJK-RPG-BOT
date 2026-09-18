@@ -21,7 +21,7 @@ from telegram.ext import (
 from config import (BOT_TOKEN, OWNER_ID, ADMIN_IDS, MAX_LEVEL,
                     BOT_ATTACK_MULTIPLIER, BOT_DEFENSE_MULTIPLIER,
                     BOT_SPEED_MULTIPLIER, BOT_CE_MULTIPLIER,
-                    BOT_DAMAGE_MULTIPLIER)
+                    BOT_DAMAGE_MULTIPLIER, ULTIMATE_DOMAIN_DAMAGE)
 from database import Database
 from game_engine import GameEngine
 from image_generator import ImageGenerator
@@ -54,6 +54,18 @@ def _energy_bar(current: int, maximum: int, length: int = 15) -> str:
     filled = max(0, min(length, int(round(current / maximum * length))))
     return "█" * filled + "░" * (length - filled)
 
+
+def _mark_ultimate_domain(player: dict, move: dict) -> dict:
+    """Mark existing Sukuna/Gojo domain attacks as PvE one-hit finishers."""
+    if not move:
+        return move
+    name = str(move.get('name') or '').lower()
+    if player.get('character_id') in (4, 5, 25) and 'domain' in name:
+        move = dict(move)
+        move['ultimate_domain'] = True
+        move['damage_override'] = ULTIMATE_DOMAIN_DAMAGE
+    return move
+
 def _resolve_move(player: dict, move_input: str):
     """
     Resolve a move string (name or number) to a (tech_or_attack_dict, label, ce_cost, dmg_mult).
@@ -77,12 +89,12 @@ def _resolve_move(player: dict, move_input: str):
                 f"❌ **{expansion_move['name']}** unlocks at "
                 f"{expansion_move['unlock_mastery']} technique mastery."
             )
-        return expansion_move, None
+        return _mark_ultimate_domain(player, expansion_move), None
     if move_lower in ('domain', 'domain expansion'):
         domain_ok, domain_move = expansion.domain_move(player['user_id'])
         if not domain_ok:
             return None, f"❌ {domain_move}"
-        return domain_move, None
+        return _mark_ultimate_domain(player, domain_move), None
 
     # Character numbered attacks (1, 2, 3)
     char = db.get_character(player.get('character_id')) if player.get('character_id') else None
@@ -99,13 +111,13 @@ def _resolve_move(player: dict, move_input: str):
         # 1-3 = character attacks
         for atk in char_attacks:
             if atk.get('num') == num:
-                return {
+                return _mark_ultimate_domain(player, {
                     'name': atk['name'],
                     'ce_cost': atk['ce_cost'],
                     'damage_multiplier': atk['dmg_mult'],
                     'description': atk['description'],
                     'effect': atk.get('effect', '')
-                }, None
+                }), None
 
         # 4-7 = learned techniques (offset by number of char attacks)
         techs = player.get('techniques') or []
@@ -114,7 +126,7 @@ def _resolve_move(player: dict, move_input: str):
             t_name = techs[tech_index]
             tech = db.get_technique(t_name)
             if tech:
-                return tech, None
+                return _mark_ultimate_domain(player, tech), None
             return {'name': t_name, 'ce_cost': 20, 'damage_multiplier': 1.5,
                     'description': 'Learned technique'}, None
 
@@ -123,27 +135,27 @@ def _resolve_move(player: dict, move_input: str):
     # Character named attacks
     for atk in char_attacks:
         if atk['name'].lower() == move_lower:
-            return {
+            return _mark_ultimate_domain(player, {
                 'name': atk['name'],
                 'ce_cost': atk['ce_cost'],
                 'damage_multiplier': atk['dmg_mult'],
                 'description': atk['description'],
                 'effect': atk.get('effect', '')
-            }, None
+            }), None
 
     # Learned techniques
     for t_name in (player.get('techniques') or []):
         if t_name.lower() == move_lower:
             tech = db.get_technique(t_name)
             if tech:
-                return tech, None
+                return _mark_ultimate_domain(player, tech), None
 
     # Partial match for techniques
     for t_name in (player.get('techniques') or []):
         if move_lower in t_name.lower():
             tech = db.get_technique(t_name)
             if tech:
-                return tech, None
+                return _mark_ultimate_domain(player, tech), None
 
     return None, f"❌ Unknown move: *{move_input}*\nUse `/a` to see your moves."
 
@@ -1061,22 +1073,26 @@ async def _handle_pve_move(update, context, player, battle, move_input: str):
         return
 
     ce_cost = move.get('ce_cost', move.get('energy_cost', 0))
-    if ce_cost > 0 and player['cursed_energy'] < ce_cost:
+    if ce_cost > 0 and not battle.get('unlimited_ce') and player['cursed_energy'] < ce_cost:
         await update.effective_message.reply_text(
             f"❌ Not enough cursed energy!\n"
             f"⚡ Need: {ce_cost} | Have: {player['cursed_energy']}"
         )
         return
 
-    dmg_mult = move.get('damage_multiplier', move.get('dmg_mult', 1.0))
-    damage = game.calculate_damage(int(player['attack'] * dmg_mult), spirit['defense'],
-                                   target_max_hp=spirit['hp'])
-    damage, expansion_text = expansion.combat_effect(user.id, move['name'], damage)
+    if move.get('ultimate_domain'):
+        damage = move['damage_override']
+        expansion_text = "Ultimate domain confirmed — the enemy is defeated instantly."
+    else:
+        dmg_mult = move.get('damage_multiplier', move.get('dmg_mult', 1.0))
+        damage = game.calculate_damage(int(player['attack'] * dmg_mult), spirit['defense'],
+                                       target_max_hp=spirit['hp'])
+        damage, expansion_text = expansion.combat_effect(user.id, move['name'], damage)
     action_text = f"🌀 **{move['name']}** — {damage} damage!"
     if expansion_text:
         action_text += f"\n✨ {expansion_text}"
 
-    if ce_cost > 0:
+    if ce_cost > 0 and not battle.get('unlimited_ce'):
         new_ce = db.update_cursed_energy(user.id, -ce_cost)
         player['cursed_energy'] = new_ce
 
@@ -1184,23 +1200,27 @@ async def _handle_bot_battle_move(update, context, player, battle, move_input: s
         return
 
     ce_cost = move.get('ce_cost', move.get('energy_cost', 0))
-    if ce_cost > 0 and player['cursed_energy'] < ce_cost:
+    if ce_cost > 0 and not battle.get('unlimited_ce') and player['cursed_energy'] < ce_cost:
         await update.effective_message.reply_text(
             f"❌ Not enough cursed energy! Need: {ce_cost} | Have: {player['cursed_energy']}"
         )
         return
 
-    dmg_mult = move.get('damage_multiplier', move.get('dmg_mult', 1.0))
-    damage = game.calculate_damage(int(player['attack'] * dmg_mult), bot_player['defense'],
-                                   target_max_hp=bot_player['max_hp'],
-                                   attacker_level=player.get('level', 1),
-                                   defender_level=bot_player.get('level', 1))
-    damage, expansion_text = expansion.combat_effect(user.id, move['name'], damage)
+    if move.get('ultimate_domain'):
+        damage = move['damage_override']
+        expansion_text = "Ultimate domain confirmed — the bot is defeated instantly."
+    else:
+        dmg_mult = move.get('damage_multiplier', move.get('dmg_mult', 1.0))
+        damage = game.calculate_damage(int(player['attack'] * dmg_mult), bot_player['defense'],
+                                       target_max_hp=bot_player['max_hp'],
+                                       attacker_level=player.get('level', 1),
+                                       defender_level=bot_player.get('level', 1))
+        damage, expansion_text = expansion.combat_effect(user.id, move['name'], damage)
     action_text = f"🌀 **{move['name']}** — {damage} damage!"
     if expansion_text:
         action_text += f"\n✨ {expansion_text}"
 
-    if ce_cost > 0:
+    if ce_cost > 0 and not battle.get('unlimited_ce'):
         new_ce = db.update_cursed_energy(user.id, -ce_cost)
         player['cursed_energy'] = new_ce
 
@@ -1672,6 +1692,7 @@ async def pvp_bot_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         # Initialization only: a bot never starts above the player's current HP.
         'bot_hp': min(bot_player['max_hp'], player['hp']),
         'initiative': 'bot' if bot_starts else 'player',
+        'unlimited_ce': bool(context.user_data.pop('unlimited_ce_battles', 0)),
     }
     player_char = db.get_character(player['character_id'])
     bot_char = context.user_data['bot_battle']['bot_char']
@@ -1681,9 +1702,11 @@ async def pvp_bot_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     text = (
         f"⚔️ **BOT BATTLE!**\n\n"
         f"👤 {player['display_name']} ({player_char['name'] if player_char else 'Unknown'})\n"
-        f"  ❤️ {opening_player_hp}/{player['max_hp']} | ⚔️ {player['attack']}\n\n"
+        f"  ❤️ {opening_player_hp}/{player['max_hp']} | ⚡ {player['cursed_energy']}/{player['max_cursed_energy']}\n"
+        f"  ⚔️ ATK {player['attack']} | 🛡️ DEF {player['defense']} | 💨 SPD {player['speed']}\n\n"
         f"🤖 Bot Opponent ({bot_char['name'] if bot_char else 'Unknown'})\n"
-        f"  ❤️ {context.user_data['bot_battle']['bot_hp']}/{bot_player['max_hp']} | ⚔️ {bot_player['attack']}\n\n"
+        f"  ❤️ {context.user_data['bot_battle']['bot_hp']}/{bot_player['max_hp']} | ⚡ {bot_player['cursed_energy']}/{bot_player['max_cursed_energy']}\n"
+        f"  ⚔️ ATK {bot_player['attack']} | 🛡️ DEF {bot_player['defense']} | 💨 SPD {bot_player['speed']}\n\n"
         f"{'━' * 22}\n"
         f"{opening_text}\n"
         f"**Your Attacks:**\n"
@@ -2252,7 +2275,7 @@ async def use_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
 
-    await _apply_item_use(update, player, user.id, item)
+    await _apply_item_use(update, player, user.id, item, context)
 
 
 async def _use_domain_blueprint(update, player, user_id, domain_name):
@@ -2294,7 +2317,7 @@ async def _use_domain_blueprint(update, player, user_id, domain_name):
     )
 
 
-async def _apply_item_use(update, player, user_id, item):
+async def _apply_item_use(update, player, user_id, item, context=None):
     """Apply the effect of a used item."""
     effect = {}
     try:
@@ -2304,6 +2327,9 @@ async def _apply_item_use(update, player, user_id, item):
 
     item_type = item['type']
     name = item['name']
+
+    if effect.get('battle_unlimited_ce') and context is not None:
+        context.user_data['unlimited_ce_battles'] = 1
 
     # Consumables and elixirs
     if item_type in ('consumable', 'elixir'):
