@@ -2504,19 +2504,37 @@ async def missions_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def leaderboard_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Render rankings without allowing arbitrary Telegram names to break parsing."""
     chat = update.effective_chat
-    if chat.type == 'private':
-        leaders = db.get_global_leaderboard(10)
-        text = "🏆 **Global Sorcerer Rankings**\n\n"
-    else:
-        leaders = db.get_group_leaderboard(chat.id, 10)
-        text = f"🏆 **{chat.title} Rankings**\n\n"
-    medals = ['🥇', '🥈', '🥉']
-    for i, p in enumerate(leaders):
-        medal = medals[i] if i < 3 else f"{i + 1}."
-        text += (f"{medal} **{p['display_name']}**\n"
-                 f"   ⭐ Lv.{p['level']} | 💴 ¥{format_yen(p['yen'])} | 🏆 {p['wins']}W\n\n")
-    await update.effective_message.reply_text(text, parse_mode='Markdown')
+    try:
+        if not chat or chat.type == 'private':
+            leaders = db.get_global_leaderboard(10)
+            title = "Global Sorcerer Rankings"
+        else:
+            leaders = db.get_group_leaderboard(chat.id, 10)
+            title = f"{chat.title or 'Group'} Rankings"
+        lines = [f"🏆 {title}", ""]
+        medals = ['🥇', '🥈', '🥉']
+        for i, p in enumerate(leaders or []):
+            medal = medals[i] if i < 3 else f"{i + 1}."
+            # Plain text is intentional: usernames/display names may contain
+            # Markdown delimiters, backslashes, or arbitrary Unicode.
+            name = str(p.get('display_name') or p.get('username') or 'Unknown player')
+            lines.append(
+                f"{medal} {name}\n"
+                f"   ⭐ Lv.{int(p.get('level') or 0)} | "
+                f"💴 ¥{format_yen(int(p.get('yen') or 0))} | "
+                f"🏆 {int(p.get('wins') or 0)}W"
+            )
+            lines.append("")
+        if not leaders:
+            lines.append("No players have rankings yet.")
+        await update.effective_message.reply_text("\n".join(lines))
+    except Exception:
+        logger.exception("Leaderboard command failed")
+        await update.effective_message.reply_text(
+            "⚠️ The leaderboard is temporarily unavailable. Please try again shortly."
+        )
 
 
 # ═══════════════════════════════════════════════════════════════
