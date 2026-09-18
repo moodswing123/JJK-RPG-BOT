@@ -56,6 +56,10 @@ class Database:
 
     def _init_db(self):
         with self._conn() as conn:
+            # Multiple workers may initialize Database concurrently during a
+            # deployment or load spike. Serialize DDL/migrations to avoid
+            # PostgreSQL deadlocks while keeping ordinary reads concurrent.
+            conn.execute("SELECT pg_advisory_xact_lock(728491203)")
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS players (
                     user_id     BIGINT PRIMARY KEY,
