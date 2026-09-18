@@ -63,6 +63,7 @@ class Database:
                     display_name TEXT,
                     character_id INTEGER,
                     level       INTEGER DEFAULT 1,
+                    post_cap_steps INTEGER DEFAULT 0,
                     xp          INTEGER DEFAULT 0,
                     xp_needed   INTEGER DEFAULT 100,
                     rank        TEXT DEFAULT 'Grade 4',
@@ -215,6 +216,7 @@ class Database:
             conn.execute("ALTER TABLE players ADD COLUMN IF NOT EXISTS faction TEXT")
             conn.execute("ALTER TABLE players ADD COLUMN IF NOT EXISTS last_active_at TEXT")
             conn.execute("ALTER TABLE players ADD COLUMN IF NOT EXISTS clan_key TEXT")
+            conn.execute("ALTER TABLE players ADD COLUMN IF NOT EXISTS post_cap_steps INTEGER DEFAULT 0")
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS player_characters (
                     user_id BIGINT NOT NULL,
@@ -875,6 +877,7 @@ class Database:
         xp = player['xp'] + amount
         xp_needed = player['xp_needed']
         level = player['level']
+        post_cap_steps = int(player.get('post_cap_steps') or 0)
         atk = player['attack']
         def_ = player['defense']
         spd = player['speed']
@@ -888,6 +891,8 @@ class Database:
             xp -= xp_needed
             if level < MAX_LEVEL:
                 level += 1
+            else:
+                post_cap_steps += 1
             xp_needed = max(xp_needed + 1, int(xp_needed * 1.5))
             atk += LEVEL_GAIN_ATK
             def_ += LEVEL_GAIN_DEF
@@ -899,9 +904,9 @@ class Database:
 
         with self._conn() as conn:
             conn.execute(
-                """UPDATE players SET xp=%s,xp_needed=%s,level=%s,attack=%s,defense=%s,speed=%s,
-                   max_hp=%s,hp=%s,max_cursed_energy=%s WHERE user_id=%s""",
-                (xp, xp_needed, level, atk, def_, spd, max_hp, hp, max_ce, user_id)
+                """UPDATE players SET xp=%s,xp_needed=%s,level=%s,post_cap_steps=%s,
+                   attack=%s,defense=%s,speed=%s,max_hp=%s,hp=%s,max_cursed_energy=%s WHERE user_id=%s""",
+                (xp, xp_needed, level, post_cap_steps, atk, def_, spd, max_hp, hp, max_ce, user_id)
             )
 
     def update_cursed_energy(self, user_id: int, amount: int) -> int:
@@ -1066,7 +1071,7 @@ class Database:
         else:
             base_atk, base_def, base_spd, base_hp, base_ce = 10, 5, 10, 100, 50
 
-        levels = max(0, player['level'] - 1)
+        levels = max(0, player['level'] - 1) + int(player.get('post_cap_steps') or 0)
         atk = base_atk + levels * LEVEL_GAIN_ATK
         def_ = base_def + levels * LEVEL_GAIN_DEF
         spd = base_spd + levels * LEVEL_GAIN_SPD
