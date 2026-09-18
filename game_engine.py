@@ -1,12 +1,21 @@
 """Shared combat calculations for PvE, PvP, and practice battles."""
 
 import random
+from enum import Enum
 from typing import Dict
 
 from config import (
     MAX_LEVEL, DAMAGE_VARIANCE_MIN, DAMAGE_VARIANCE_MAX,
     CRIT_CHANCE, CRIT_MULTIPLIER,
 )
+
+
+class BattleResult(str, Enum):
+    """Terminal outcomes shared by PvE and practice battle cleanup."""
+    VICTORY = "victory"
+    DEFEAT = "defeat"
+    DRAW = "draw"
+    INSTANT_DEFEAT = "instant_defeat"
 
 
 class GameEngine:

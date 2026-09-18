@@ -23,7 +23,7 @@ from config import (BOT_TOKEN, OWNER_ID, ADMIN_IDS, MAX_LEVEL,
                     BOT_SPEED_MULTIPLIER, BOT_CE_MULTIPLIER,
                     BOT_DAMAGE_MULTIPLIER, ULTIMATE_DOMAIN_DAMAGE)
 from database import Database
-from game_engine import GameEngine
+from game_engine import BattleResult, GameEngine
 from image_generator import ImageGenerator
 from utils import is_owner, is_admin, format_yen
 from expansion_system import ExpansionSystem, GEAR_PRICES
@@ -773,7 +773,8 @@ async def profile_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     # Techniques the player can still learn (all techniques - already learned)
     all_techs = db.get_all_techniques()
     learned = set(player.get('techniques') or [])
-    available_to_learn = [t for t in all_techs if t['name'] not in learned]
+    available_to_learn = [t for t in all_techs
+                          if t['name'] not in learned and t.get('id', 0) < 21]
 
     # Build equipped techniques display
     if player['techniques']:
@@ -1073,6 +1074,9 @@ async def _handle_pve_move(update, context, player, battle, move_input: str):
         return
 
     ce_cost = move.get('ce_cost', move.get('energy_cost', 0))
+    if move.get('ultimate_domain') and battle.get('player_hp', player.get('hp', 0)) <= 0:
+        await update.effective_message.reply_text("❌ A defeated player cannot activate a domain.")
+        return
     if ce_cost > 0 and not battle.get('unlimited_ce') and player['cursed_energy'] < ce_cost:
         await update.effective_message.reply_text(
             f"❌ Not enough cursed energy!\n"
@@ -1082,8 +1086,10 @@ async def _handle_pve_move(update, context, player, battle, move_input: str):
 
     if move.get('ultimate_domain'):
         damage = move['damage_override']
+        battle_result = BattleResult.INSTANT_DEFEAT
         expansion_text = "Ultimate domain confirmed — the enemy is defeated instantly."
     else:
+        battle_result = BattleResult.VICTORY
         dmg_mult = move.get('damage_multiplier', move.get('dmg_mult', 1.0))
         damage = game.calculate_damage(int(player['attack'] * dmg_mult), spirit['defense'],
                                        target_max_hp=spirit['hp'])
@@ -1200,6 +1206,9 @@ async def _handle_bot_battle_move(update, context, player, battle, move_input: s
         return
 
     ce_cost = move.get('ce_cost', move.get('energy_cost', 0))
+    if move.get('ultimate_domain') and battle.get('player_hp', player.get('hp', 0)) <= 0:
+        await update.effective_message.reply_text("❌ A defeated player cannot activate a domain.")
+        return
     if ce_cost > 0 and not battle.get('unlimited_ce') and player['cursed_energy'] < ce_cost:
         await update.effective_message.reply_text(
             f"❌ Not enough cursed energy! Need: {ce_cost} | Have: {player['cursed_energy']}"
@@ -1208,8 +1217,10 @@ async def _handle_bot_battle_move(update, context, player, battle, move_input: s
 
     if move.get('ultimate_domain'):
         damage = move['damage_override']
+        battle_result = BattleResult.INSTANT_DEFEAT
         expansion_text = "Ultimate domain confirmed — the bot is defeated instantly."
     else:
+        battle_result = BattleResult.VICTORY
         dmg_mult = move.get('damage_multiplier', move.get('dmg_mult', 1.0))
         damage = game.calculate_damage(int(player['attack'] * dmg_mult), bot_player['defense'],
                                        target_max_hp=bot_player['max_hp'],
@@ -2101,6 +2112,29 @@ async def learn_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     pass
 
     if not skill_item:
+        hidden = next((t for t in db.get_all_techniques()
+                       if t.get('id', 0) >= 21 and t['name'].lower() == skill_name.lower()), None)
+        if hidden:
+            if hidden.get('character_id') != player.get('character_id'):
+                await update.effective_message.reply_text(
+                    "🔒 This hidden technique belongs to a different character.")
+                return
+            required_level = int(hidden.get('level_required') or 1)
+            if player.get('level', 1) < required_level:
+                await update.effective_message.reply_text(
+                    f"🔒 **{hidden['name']}** unlocks at Level {required_level}. "
+                    f"You are Level {player.get('level', 1)}.", parse_mode='Markdown')
+                return
+            char = db.get_character(player.get('character_id')) if player.get('character_id') else None
+            if len(char.get('attacks', []) if char else []) + len(player.get('techniques') or []) >= 7:
+                await update.effective_message.reply_text("🔒 Your battle move slots are full.")
+                return
+            db.learn_technique(user.id, hidden['name'])
+            await update.effective_message.reply_text(
+                f"✅ **Hidden technique unlocked:** {hidden['name']}\n"
+                f"⚡ CE Cost: {hidden['energy_cost']} | Level requirement: {required_level}",
+                parse_mode='Markdown')
+            return
         # Build a helpful hint showing what they actually have in their bag
         tech_items = [i for i in items if i['type'] == 'technique']
         if tech_items:

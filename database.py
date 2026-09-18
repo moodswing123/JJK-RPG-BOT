@@ -869,20 +869,20 @@ class Database:
         hp = player['hp']
         max_ce = player['max_cursed_energy']
 
-        while xp >= xp_needed and level < MAX_LEVEL:
+        # Levels stop at MAX_LEVEL, but XP remains a progression resource.
+        # Every full post-cap XP threshold grants another stat-growth step.
+        while xp >= xp_needed:
             xp -= xp_needed
-            level += 1
-            xp_needed = int(xp_needed * 1.5)
+            if level < MAX_LEVEL:
+                level += 1
+            xp_needed = max(xp_needed + 1, int(xp_needed * 1.5))
             atk += LEVEL_GAIN_ATK
             def_ += LEVEL_GAIN_DEF
             spd += LEVEL_GAIN_SPD
-            hp_gain = min(LEVEL_GAIN_HP, max(0, 2000 - max_hp))
-            max_hp = min(2000, max_hp + hp_gain)
+            hp_gain = LEVEL_GAIN_HP
+            max_hp += hp_gain
             hp = min(max_hp, hp + hp_gain)
             max_ce += LEVEL_GAIN_CE
-
-        if level >= MAX_LEVEL:
-            xp = min(xp, xp_needed - 1)
 
         with self._conn() as conn:
             conn.execute(
@@ -992,7 +992,7 @@ class Database:
                    attack=attack+%s,
                    defense=defense+%s,
                    speed=speed+%s,
-                   max_hp=LEAST(2000, max_hp+%s),
+                   max_hp=max_hp+%s,
                    hp=LEAST(max_hp+%s, hp+%s),
                    max_cursed_energy=max_cursed_energy+%s
                    WHERE user_id=%s""",
@@ -1057,7 +1057,7 @@ class Database:
         atk = base_atk + levels * LEVEL_GAIN_ATK
         def_ = base_def + levels * LEVEL_GAIN_DEF
         spd = base_spd + levels * LEVEL_GAIN_SPD
-        max_hp = min(2000, base_hp + levels * LEVEL_GAIN_HP)
+        max_hp = base_hp + levels * LEVEL_GAIN_HP
         max_ce = base_ce + levels * LEVEL_GAIN_CE
 
         hp_ratio = player['hp'] / max(1, player['max_hp'])
@@ -1452,6 +1452,7 @@ class Database:
         # Battle commands may be used before /missions; create today's rows
         # lazily so progress is never silently discarded.
         self.get_daily_missions(user_id)
+        reward_xp_total = 0
         with self._conn() as conn:
             conn.execute(
                 """UPDATE missions SET current_value=current_value+%s
@@ -1468,8 +1469,9 @@ class Database:
             for reward in completed:
                 conn.execute("UPDATE players SET yen=yen+%s WHERE user_id=%s",
                              (reward['reward_yen'], user_id))
-                conn.execute("UPDATE players SET xp=xp+%s WHERE user_id=%s",
-                             (reward['reward_xp'], user_id))
+                reward_xp_total += int(reward['reward_xp'] or 0)
+        if reward_xp_total:
+            self.add_xp(user_id, reward_xp_total)
 
     # ───────────────────────────────────────────────
     # LEADERBOARD METHODS
