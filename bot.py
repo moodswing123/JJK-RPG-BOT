@@ -18,7 +18,10 @@ from telegram.ext import (
     Application, CommandHandler, MessageHandler,
     CallbackQueryHandler, ContextTypes, filters
 )
-from config import BOT_TOKEN, OWNER_ID, ADMIN_IDS, MAX_LEVEL
+from config import (BOT_TOKEN, OWNER_ID, ADMIN_IDS, MAX_LEVEL,
+                    BOT_ATTACK_MULTIPLIER, BOT_DEFENSE_MULTIPLIER,
+                    BOT_SPEED_MULTIPLIER, BOT_CE_MULTIPLIER,
+                    BOT_DAMAGE_MULTIPLIER)
 from database import Database
 from game_engine import GameEngine
 from image_generator import ImageGenerator
@@ -460,7 +463,17 @@ async def extended_missions_command(update: Update, context: ContextTypes.DEFAUL
 async def clan_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     action = context.args[0].lower() if context.args else "status"
     if action == "donate":
-        await clan_donate_command(update, context)
+        # `/clan donate <amount>` funds the treasury; the legacy
+        # `/clan donate <amount> @member` form pays a member from treasury.
+        if len(context.args) == 2:
+            try:
+                amount = int(context.args[1])
+            except ValueError:
+                amount = 0
+            ok, text = expansion.clan(update.effective_user.id, "contribute", str(amount))
+            await _expansion_reply(update, ("✅ " if ok else "❌ ") + text)
+        else:
+            await clan_donate_command(update, context)
         return
     value = " ".join(context.args[1:])
     try:
@@ -1179,7 +1192,9 @@ async def _handle_bot_battle_move(update, context, player, battle, move_input: s
 
     dmg_mult = move.get('damage_multiplier', move.get('dmg_mult', 1.0))
     damage = game.calculate_damage(int(player['attack'] * dmg_mult), bot_player['defense'],
-                                   target_max_hp=bot_player['hp'])
+                                   target_max_hp=bot_player['max_hp'],
+                                   attacker_level=player.get('level', 1),
+                                   defender_level=bot_player.get('level', 1))
     damage, expansion_text = expansion.combat_effect(user.id, move['name'], damage)
     action_text = f"🌀 **{move['name']}** — {damage} damage!"
     if expansion_text:
@@ -1239,8 +1254,11 @@ async def _handle_bot_battle_move(update, context, player, battle, move_input: s
     bot_actions = ['attack', 'attack', 'attack', 'defend']
     bot_choice = random.choice(bot_actions)
     if bot_choice == 'attack':
-        bot_dmg = game.calculate_damage(bot_player['attack'], player['defense'],
-                                        target_max_hp=player['max_hp'])
+        bot_dmg = int(game.calculate_damage(bot_player['attack'], player['defense'],
+                                            target_max_hp=player['max_hp'],
+                                            attacker_level=bot_player.get('level', 1),
+                                            defender_level=player.get('level', 1)) * BOT_DAMAGE_MULTIPLIER)
+        bot_dmg = max(1, bot_dmg)
         bot_text = f"🤖 Bot used **Basic Attack** for {bot_dmg} damage!"
     else:
         bot_dmg = 0
@@ -1612,6 +1630,7 @@ async def pvp_bot_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     # Bot is NEVER stronger than the player
+    bot_max_hp = min(player['max_hp'], max(1, int(player['max_hp'] * .80)))
     bot_player = {
         'user_id': 0,
         'display_name': '🤖 Bot Opponent',
@@ -1619,13 +1638,13 @@ async def pvp_bot_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         'character_id': 1,
         'level': player['level'],
         'rank': player['rank'],
-        'hp': player['max_hp'],
-        'max_hp': player['max_hp'],
-        'cursed_energy': player['max_cursed_energy'],
-        'max_cursed_energy': player['max_cursed_energy'],
-        'attack': player['attack'],          # same as player
-        'defense': player['defense'],        # same as player
-        'speed': max(1, player['speed'] - 1),  # slightly slower
+        'hp': bot_max_hp,
+        'max_hp': bot_max_hp,
+        'cursed_energy': max(1, int(player['max_cursed_energy'] * BOT_CE_MULTIPLIER)),
+        'max_cursed_energy': max(1, int(player['max_cursed_energy'] * BOT_CE_MULTIPLIER)),
+        'attack': max(1, int(player['attack'] * BOT_ATTACK_MULTIPLIER)),
+        'defense': max(0, int(player['defense'] * BOT_DEFENSE_MULTIPLIER)),
+        'speed': max(1, int(player['speed'] * BOT_SPEED_MULTIPLIER)),
         'wins': 50, 'losses': 10, 'win_rate': 83.3,
         'techniques': [],
     }
@@ -1634,7 +1653,9 @@ async def pvp_bot_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     opening_text = ""
     opening_player_hp = player['hp']
     if bot_starts:
-        opening_damage = game.calculate_damage(bot_player['attack'], player['defense'], target_max_hp=player['max_hp'])
+        opening_damage = int(game.calculate_damage(bot_player['attack'], player['defense'],
+                                                   target_max_hp=player['max_hp']) * BOT_DAMAGE_MULTIPLIER)
+        opening_damage = max(1, opening_damage)
         opening_player_hp = max(0, player['hp'] - opening_damage)
         db.update_hp(user.id, opening_player_hp)
         opening_text = (
@@ -1648,7 +1669,8 @@ async def pvp_bot_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         'bot_char': db.get_character(bot_player['character_id']),
         'turn': 1,
         'player_hp': opening_player_hp,
-        'bot_hp': bot_player['hp'],
+        # Initialization only: a bot never starts above the player's current HP.
+        'bot_hp': min(bot_player['max_hp'], player['hp']),
         'initiative': 'bot' if bot_starts else 'player',
     }
     player_char = db.get_character(player['character_id'])
@@ -1661,7 +1683,7 @@ async def pvp_bot_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"👤 {player['display_name']} ({player_char['name'] if player_char else 'Unknown'})\n"
         f"  ❤️ {opening_player_hp}/{player['max_hp']} | ⚔️ {player['attack']}\n\n"
         f"🤖 Bot Opponent ({bot_char['name'] if bot_char else 'Unknown'})\n"
-        f"  ❤️ {bot_player['hp']}/{bot_player['max_hp']} | ⚔️ {bot_player['attack']}\n\n"
+        f"  ❤️ {context.user_data['bot_battle']['bot_hp']}/{bot_player['max_hp']} | ⚔️ {bot_player['attack']}\n\n"
         f"{'━' * 22}\n"
         f"{opening_text}\n"
         f"**Your Attacks:**\n"
@@ -2330,25 +2352,6 @@ async def _apply_item_use(update, player, user_id, item):
             f"✅ **Used {name}!**\n\n"
             f"{chr(10).join(results) if results else 'No effect'}"
             f"{hp_str}{ce_str}{level_up}",
-            parse_mode='Markdown'
-        )
-
-    elif item_type == 'upgrade' and effect.get('grade_up'):
-        ranks = ['Grade 4', 'Grade 3', 'Grade 2', 'Grade 1', 'Special Grade']
-        try:
-            idx = ranks.index(player['rank'])
-        except ValueError:
-            idx = 0
-        if idx >= len(ranks) - 1:
-            await update.effective_message.reply_text("❌ You're already at the maximum rank: Special Grade!")
-            return
-        new_rank = ranks[idx + 1]
-        db.set_rank(user_id, new_rank)
-        db.remove_from_inventory(user_id, item['id'])
-        await update.effective_message.reply_text(
-            f"🆙 **Grade Upgrade!**\n\n"
-            f"🏅 {player['rank']} → **{new_rank}**\n\n"
-            f"Your sorcerer rank has been elevated!",
             parse_mode='Markdown'
         )
 

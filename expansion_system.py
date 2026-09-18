@@ -397,7 +397,8 @@ class ExpansionSystem:
                 "key":         cname_key,
                 "clan_key":    cname_key,
                 "leader":      user_id,
-                "leader_name": "Leader",
+                "leader_name": (self.db.get_player(user_id).get("display_name")
+                                if self.db and self.db.get_player(user_id) else "Leader"),
                 "members":     [user_id],
                 "treasury":    0,
                 "level":       1,
@@ -434,7 +435,7 @@ class ExpansionSystem:
             if self.db:
                 self.db.set_player_clan(user_id, cname_key)
                 self._persist_clan(c)
-            return True, f"🏯 You joined clan **{c['name']}**! ({len(c['members'])} members)"
+            return True, f"🏯 You joined clan **{c['name']}** as **Member**! ({len(c['members'])} members)"
 
         if action == "leave":
             cname_key = p.get("clan")
@@ -609,6 +610,13 @@ class ExpansionSystem:
                 return False, "Usage: `/market list <item name> <price>`"
             if price <= 0:
                 return False, "Price must be greater than 0."
+            item_record = self.db.get_shop_item_by_name(item) if self.db else None
+            if self.db and not item_record:
+                return False, "That item does not exist in the shop."
+            if self.db:
+                seller = self.db.get_player(user_id)
+                if not seller or item_record['id'] not in seller.get('inventory', []):
+                    return False, "You do not own that item. Buy it first with /buy."
             lid = self.next_listing_id
             seller_name = "Sorcerer"
             if self.db:
@@ -621,7 +629,10 @@ class ExpansionSystem:
                 "price":       price,
                 "seller":      user_id,
                 "seller_name": seller_name,
+                "item_id":     item_record['id'] if item_record else None,
             }
+            if self.db:
+                self.db.remove_from_inventory(user_id, item_record['id'])
             self.next_listing_id += 1
             return True, f"✅ Listed **{item}** for ¥{price:,} (listing #{lid})"
 
@@ -637,8 +648,11 @@ class ExpansionSystem:
                 buyer = self.db.get_player(user_id)
                 if not buyer or buyer.get("yen", 0) < lst["price"]:
                     return False, f"Not enough yen. Need ¥{lst['price']:,}."
+                if not lst.get('item_id'):
+                    return False, "This legacy listing has no transferable item record."
                 self.db.deduct_yen(user_id, lst["price"])
                 self.db.add_yen(lst["seller"], lst["price"])
+                self.db.add_to_inventory(user_id, lst['item_id'])
             del self._listings[listing_id]
             return True, f"✅ Purchased **{lst['item']}** for ¥{lst['price']:,}!"
 

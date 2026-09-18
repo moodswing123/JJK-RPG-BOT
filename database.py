@@ -254,6 +254,9 @@ class Database:
             conn.execute("CREATE INDEX IF NOT EXISTS idx_clans_leader ON clans(leader)")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_clan_transactions_clan ON clan_transactions(clan_key)")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_players_active ON players(last_active_at DESC)")
+            # Safe cleanup of the retired grade token shop row. Player records,
+            # ranks, and all unrelated inventory rows remain untouched.
+            conn.execute("DELETE FROM shop_items WHERE id=8")
 
     # ───────────────────────────────────────────────
     # SEED DATA
@@ -578,9 +581,6 @@ class Database:
             (7, 'Black Flash Training Manual', 'Master the perfect strike. Unlocks Black Flash technique.',
              2000000, 'technique', '{"technique": "Black Flash"}', None,
              'Use /learn Black Flash to add this devastating technique to your arsenal.'),
-            (8, 'Grade Upgrade Token', 'Instantly upgrade your grade by one level.',
-             2500000, 'upgrade', '{"grade_up": 1}', None,
-             'Use /use Grade Upgrade Token to instantly advance to the next grade rank.'),
             (9, 'Cursed Spirit Binding Rope', 'Ancient rope that weakens spirits. +10 ATK, +15 DEF',
              600000, 'weapon', '{"attack": 10, "defense": 15}', None,
              'Equip to permanently gain +10 ATK and +15 DEF. Use /equip to apply.'),
@@ -739,7 +739,9 @@ class Database:
         if faction not in ('Sorcerer', 'Curse'):
             return False
         with self._conn() as conn:
-            cur = conn.execute("UPDATE players SET faction=%s WHERE user_id=%s", (faction, user_id))
+            cur = conn.execute("""UPDATE players SET faction=%s
+                                  WHERE user_id=%s AND (faction IS NULL OR faction=%s)""",
+                               (faction, user_id, faction))
             return cur._c.rowcount == 1
 
     def set_player_clan(self, user_id: int, clan_key: Optional[str]) -> bool:
@@ -1441,31 +1443,46 @@ class Database:
 
     def update_mission_progress(self, user_id: int, mission_type: str, amount: int = 1):
         today = datetime.now().strftime('%Y-%m-%d')
+        # Battle commands may be used before /missions; create today's rows
+        # lazily so progress is never silently discarded.
+        self.get_daily_missions(user_id)
         with self._conn() as conn:
             conn.execute(
                 """UPDATE missions SET current_value=current_value+%s
                    WHERE user_id=%s AND mission_type=%s AND date=%s AND completed=0""",
                 (amount, user_id, mission_type, today)
             )
-            conn.execute(
+            completed = conn.execute(
                 """UPDATE missions SET completed=1
-                   WHERE user_id=%s AND date=%s AND completed=0 AND current_value>=target_value""",
-                (user_id, today)
-            )
+                   WHERE user_id=%s AND mission_type=%s AND date=%s
+                     AND completed=0 AND current_value>=target_value
+                   RETURNING reward_yen, reward_xp""",
+                (user_id, mission_type, today)
+            ).fetchall()
+            for reward in completed:
+                conn.execute("UPDATE players SET yen=yen+%s WHERE user_id=%s",
+                             (reward['reward_yen'], user_id))
+                conn.execute("UPDATE players SET xp=xp+%s WHERE user_id=%s",
+                             (reward['reward_xp'], user_id))
 
     # ───────────────────────────────────────────────
     # LEADERBOARD METHODS
     # ───────────────────────────────────────────────
 
     def get_global_leaderboard(self, limit: int = 10) -> List[Dict]:
+        limit = max(1, min(100, int(limit or 10)))
         with self._conn() as conn:
             rows = conn.execute(
-                "SELECT * FROM players ORDER BY level DESC, yen DESC LIMIT %s",
+                """SELECT * FROM players
+                   ORDER BY level DESC, wins DESC, yen DESC, user_id ASC
+                   LIMIT %s""",
                 (limit,)
             ).fetchall()
             return [self._parse_player(r) for r in rows]
 
     def get_group_leaderboard(self, group_id: int, limit: int = 10) -> List[Dict]:
+        # Group membership is not stored in the legacy schema; use the same
+        # bounded global ranking rather than loading every player into memory.
         return self.get_global_leaderboard(limit)
 
     # ───────────────────────────────────────────────

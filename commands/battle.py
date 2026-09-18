@@ -21,7 +21,9 @@ def build_battle_commands(db, game, format_yen):
             await update.effective_message.reply_text("❌ You're already in a bot battle! Use /flee to escape.")
             return
 
-        spirit = game.generate_cursed_spirit(player["level"])
+        # Pass the complete current player record so enemy power follows the
+        # equipped character and recalculated stats, not only an old level.
+        spirit = game.generate_cursed_spirit(player)
         context.user_data["pve_battle"] = {
             "spirit": spirit,
             "turn": 1,
@@ -52,7 +54,14 @@ def build_battle_commands(db, game, format_yen):
         chat = update.effective_chat
         popped = False
         for key in ("pve_battle", "bot_battle"):
-            if context.user_data.pop(key, None):
+            battle = context.user_data.pop(key, None)
+            if battle:
+                # Temporary battle HP is authoritative until the battle ends.
+                # Preserve it on flee instead of restoring a stale DB value.
+                if key == "pve_battle" and battle.get("player_hp") is not None:
+                    db.update_hp(user.id, max(0, int(battle["player_hp"])))
+                elif key == "bot_battle" and battle.get("player_hp") is not None:
+                    db.update_hp(user.id, max(0, int(battle["player_hp"])))
                 popped = True
         if chat:
             pvp = db.get_active_pvp_battle(user.id, chat.id)
