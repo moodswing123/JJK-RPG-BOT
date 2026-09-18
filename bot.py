@@ -1424,6 +1424,21 @@ async def _handle_pvp_move(update, context, player, battle, move_input: str):
     if err:
         await update.effective_message.reply_text(err, parse_mode='Markdown')
         return
+    if move.get('ultimate_domain'):
+        hp_key = 'player1_hp' if is_p1 else 'player2_hp'
+        ce_key = 'player1_ce' if is_p1 else 'player2_ce'
+        if battle.get(hp_key, 0) <= 0:
+            await update.effective_message.reply_text("❌ You cannot activate a domain while defeated.")
+            return
+        cooldown = db.get_domain_cooldown(user.id)
+        if cooldown:
+            await update.effective_message.reply_text(f"⏳ Your domain is on cooldown for {cooldown}s.")
+            return
+        ce_cost = move.get('ce_cost', move.get('energy_cost', 0))
+        if ce_cost > battle.get(ce_key, 0):
+            await update.effective_message.reply_text(
+                f"❌ Not enough cursed energy! Need {ce_cost}, have {battle.get(ce_key, 0)}.")
+            return
 
     valid_move = move['name']
     updated_battle = db.set_pvp_move(battle_id, user.id, valid_move)
@@ -1470,7 +1485,7 @@ async def _resolve_pvp_round(update, context, battle, p1, p2, p1_tag, p2_tag):
                                         target_max_hp=defender_max_hp,
                                         attacker_modifiers=attack_mod,
                                         defender_modifiers=defend_mod)
-            return dmg, 0, "⚔️ Basic Attack"
+            return dmg, 0, "⚔️ Basic Attack", False
         ce_cost = move.get('ce_cost', move.get('energy_cost', 0))
         if ce_cost > ce:
             attack_mod, defend_mod = _combat_modifiers(attacker, defender)
@@ -1478,7 +1493,10 @@ async def _resolve_pvp_round(update, context, battle, p1, p2, p1_tag, p2_tag):
                                         target_max_hp=defender_max_hp,
                                         attacker_modifiers=attack_mod,
                                         defender_modifiers=defend_mod)
-            return dmg, 0, "⚔️ Basic Attack *(no CE — fell back)*"
+            return dmg, 0, "⚔️ Basic Attack *(no CE — fell back)*", False
+        if move.get('ultimate_domain'):
+            db.set_domain_cooldown(attacker['user_id'], ULTIMATE_DOMAIN_COOLDOWN_SECONDS)
+            return move['damage_override'], ce_cost, f"🌀 {move['name']} — INSTANT DEFEAT", True
         dmg_mult = move.get('damage_multiplier', move.get('dmg_mult', 1.0))
         attack_mod, defend_mod = _combat_modifiers(attacker, defender, move)
         dmg = game.calculate_damage(int(attacker['attack'] * dmg_mult), defender['defense'],
@@ -1491,13 +1509,13 @@ async def _resolve_pvp_round(update, context, battle, p1, p2, p1_tag, p2_tag):
         label = f"🌀 {move['name']}"
         if expansion_text:
             label += f" — {expansion_text}"
-        return dmg, ce_cost, label
+        return dmg, ce_cost, label, False
 
-    p1_dmg, p1_ce_used, p1_label = _calc(p1, p2, p1_move, p1_ce)
-    p2_dmg, p2_ce_used, p2_label = _calc(p2, p1, p2_move, p2_ce)
+    p1_dmg, p1_ce_used, p1_label, p1_instant = _calc(p1, p2, p1_move, p1_ce)
+    p2_dmg, p2_ce_used, p2_label, p2_instant = _calc(p2, p1, p2_move, p2_ce)
 
-    p1_hp = max(0, p1_hp - p2_dmg)
-    p2_hp = max(0, p2_hp - p1_dmg)
+    p1_hp = 0 if p2_instant else max(0, p1_hp - p2_dmg)
+    p2_hp = 0 if p1_instant else max(0, p2_hp - p1_dmg)
     p1_ce = max(0, p1_ce - p1_ce_used)
     p2_ce = max(0, p2_ce - p2_ce_used)
 
@@ -1613,7 +1631,17 @@ async def ch_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """
     user = update.effective_user
     chat = update.effective_chat
+    if not user:
+        await update.effective_message.reply_text("❌ Telegram could not identify the challenger. Please retry /ch.")
+        return
     owner = is_owner(user.id)
+
+    # MessageHandler fallback below covers Telegram clients that send `/Ch`
+    # or `/CH`; CommandHandler only guarantees the canonical lowercase form.
+    if not context.args and update.effective_message and update.effective_message.text:
+        parts = update.effective_message.text.split()
+        if parts:
+            context.args = parts[1:]
 
     if len(context.args) < 1:
         await update.effective_message.reply_text(
@@ -1640,10 +1668,18 @@ async def ch_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     # Resolve target — try text_mention entity first, then username lookup
     target = None
     message = update.effective_message
-    if message and message.entities:
+    if message and message.reply_to_message and message.reply_to_message.from_user:
+        replied_user = message.reply_to_message.from_user
+        if replied_user.id != user.id:
+            target = db.get_player(replied_user.id) or db.get_or_create_player(
+                replied_user.id, replied_user.username or '', replied_user.first_name or 'Player'
+            )
+    if not target and message and message.entities:
         for entity in message.entities:
             if entity.type == 'text_mention' and entity.user:
-                target = db.get_player(entity.user.id)
+                target = db.get_player(entity.user.id) or db.get_or_create_player(
+                    entity.user.id, entity.user.username or '', entity.user.first_name or 'Player'
+                )
                 break
 
     if not target:
@@ -3702,6 +3738,10 @@ def main():
 
     # Challenge aliases: /ch and /challenge
     application.add_handler(CommandHandler(["ch", "challenge"], ch_command))
+    application.add_handler(MessageHandler(
+        filters.Regex(r"^/(?:[cC][hH]|[cC][hH][aA][lL][lL][eE][nN][gG][eE])(?:@[A-Za-z0-9_]+)?(?:\s|$)"),
+        ch_command,
+    ))
 
     # Shop & Economy
     application.add_handler(CommandHandler("shop", shop_command))
