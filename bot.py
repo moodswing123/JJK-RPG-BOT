@@ -1094,6 +1094,7 @@ async def _handle_pve_move(update, context, player, battle, move_input: str):
         damage = game.calculate_damage(int(player['attack'] * dmg_mult), spirit['defense'],
                                        target_max_hp=spirit['hp'])
         damage, expansion_text = expansion.combat_effect(user.id, move['name'], damage)
+    battle['result'] = battle_result.value
     action_text = f"🌀 **{move['name']}** — {damage} damage!"
     if expansion_text:
         action_text += f"\n✨ {expansion_text}"
@@ -1227,6 +1228,7 @@ async def _handle_bot_battle_move(update, context, player, battle, move_input: s
                                        attacker_level=player.get('level', 1),
                                        defender_level=bot_player.get('level', 1))
         damage, expansion_text = expansion.combat_effect(user.id, move['name'], damage)
+    battle['result'] = battle_result.value
     action_text = f"🌀 **{move['name']}** — {damage} damage!"
     if expansion_text:
         action_text += f"\n✨ {expansion_text}"
