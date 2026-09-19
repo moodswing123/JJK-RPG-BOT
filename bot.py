@@ -2123,8 +2123,8 @@ async def energy_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     before = player['cursed_energy']
     db.deduct_yen(user.id, 300)
-    actual_gain = min(50, player['max_cursed_energy'] - before)
-    new_ce = db.update_cursed_energy(user.id, 50)
+    actual_gain = max(0, player['max_cursed_energy'] - before)
+    new_ce = db.update_cursed_energy(user.id, actual_gain)
     refreshed = db.get_player(user.id)
 
     await update.effective_message.reply_text(
