@@ -3003,12 +3003,13 @@ async def admin_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     if sub in ('transferprogress', 'transfer'):
-        if len(context.args) < 3:
+        target_args = [arg for arg in context.args[1:] if arg.lower() not in ('to', 'from')]
+        if len(target_args) < 2:
             await update.effective_message.reply_text(
                 "Usage: `/admin transferprogress @source @destination`", parse_mode='Markdown')
             return
-        source = _resolve_admin_player(update, context.args[1])
-        destination = _resolve_admin_player(update, context.args[2])
+        source = _resolve_admin_player(update, target_args[0])
+        destination = _resolve_admin_player(update, target_args[1])
         if not source or not destination:
             await update.effective_message.reply_text("❌ Both source and destination players must exist.")
             return
