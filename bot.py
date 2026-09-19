@@ -86,6 +86,27 @@ def _character_image_source(character: dict, player: dict = None, shop: bool = F
     return image_gen.generate_character_skin(character, player or {}, image_url=url)
 
 
+def _resolve_admin_player(update: Update, raw: str):
+    """Resolve admin targets from @usernames, IDs, or text mentions."""
+    token = str(raw or '').strip().lstrip('@')
+    if token.isdigit():
+        player = db.get_player(int(token))
+        if player:
+            return player
+    player = db.get_user_by_username(token)
+    if player:
+        return player
+    message = update.effective_message
+    text = message.text or '' if message else ''
+    for entity in (message.entities or []) if message else []:
+        if entity.type != 'text_mention' or not entity.user:
+            continue
+        mentioned = text[entity.offset:entity.offset + entity.length].lstrip('@')
+        if mentioned.casefold() == token.casefold():
+            return db.get_player(entity.user.id)
+    return None
+
+
 def _mark_ultimate_domain(player: dict, move: dict) -> dict:
     """Apply domain access rules and top-tier character move scaling."""
     if not move:
@@ -2985,8 +3006,8 @@ async def admin_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
             await update.effective_message.reply_text(
                 "Usage: `/admin transferprogress @source @destination`", parse_mode='Markdown')
             return
-        source = db.get_user_by_username(context.args[1].lstrip('@'))
-        destination = db.get_user_by_username(context.args[2].lstrip('@'))
+        source = _resolve_admin_player(update, context.args[1])
+        destination = _resolve_admin_player(update, context.args[2])
         if not source or not destination:
             await update.effective_message.reply_text("❌ Both source and destination players must exist.")
             return

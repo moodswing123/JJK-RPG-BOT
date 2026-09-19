@@ -716,9 +716,12 @@ class Database:
             return self._parse_player(row)
 
     def get_user_by_username(self, username: str) -> Optional[Dict]:
+        username = str(username or '').strip().lstrip('@')
         with self._conn() as conn:
             row = conn.execute(
-                "SELECT * FROM players WHERE LOWER(username)=LOWER(%s) OR LOWER(display_name)=LOWER(%s)",
+                """SELECT * FROM players
+                   WHERE LOWER(REPLACE(username, '@', ''))=LOWER(%s)
+                      OR LOWER(REPLACE(display_name, '@', ''))=LOWER(%s)""",
                 (username, username)
             ).fetchone()
             return self._parse_player(row) if row else None
