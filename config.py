@@ -79,6 +79,9 @@ GOJO_DODGE_CHANCE = 0.08
 JOJO_CRIT_BONUS = 0.03
 ULTIMATE_DOMAIN_COOLDOWN_SECONDS = 300
 ULTIMATE_DOMAIN_DAMAGE = 99999999
+DOMAIN_MIN_LEVEL = 90
+GOJO_MOVE_MULTIPLIER = 1.35
+SUKUNA_MOVE_MULTIPLIER = 1.35
 # Explicit user-requested ultimate-domain display/effect value. This is only
 # used by validated Sukuna/Gojo PvE, practice-bot, and PvP domain moves.
 

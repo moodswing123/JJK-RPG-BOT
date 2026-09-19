@@ -44,7 +44,7 @@ def _theme(character: Dict) -> Dict:
 class ImageGenerator:
     def __init__(self):
         self.char_width = 500
-        self.char_height = 600
+        self.char_height = 640
         self.battle_width = 860
         self.battle_height = 480
         self.gif_width = 820
@@ -350,12 +350,12 @@ class ImageGenerator:
                                  fill=self.colors['card'], outline=gc, radius=14, width=2)
 
         # Portrait area
-        self._character_portrait(draw, 18, 14, self.char_width-36, 200, character)
+        self._character_portrait(draw, 18, 14, self.char_width-36, 230, character)
         if image_url:
-            self._paste_remote_portrait(img, image_url, (18, 14, self.char_width - 18, 214))
+            self._paste_remote_portrait(img, image_url, (18, 14, self.char_width - 18, 244))
 
         # Name banner
-        name_y = 226
+        name_y = 256
         self._draw_rounded_rect(draw, 18, name_y-2, self.char_width-18, name_y+28,
                                  fill=tuple(int(c*0.3) for c in primary), outline=None, radius=6)
         draw.text((self.char_width//2, name_y+12), character['name'],
@@ -454,18 +454,18 @@ class ImageGenerator:
                                  fill=self.colors['card'], outline=gc, radius=14, width=2)
 
         # Portrait
-        self._character_portrait(draw, 18, 14, self.char_width-36, 210, character)
+        self._character_portrait(draw, 18, 14, self.char_width-36, 240, character)
         if image_url:
-            self._paste_remote_portrait(img, image_url, (18, 14, self.char_width - 18, 224))
+            self._paste_remote_portrait(img, image_url, (18, 14, self.char_width - 18, 254))
 
         # Name + grade
-        draw.text((self.char_width//2, 238), character['name'],
+        draw.text((self.char_width//2, 268), character['name'],
                   fill=self.colors['text_gold'], anchor='mm',
                   font=self._get_font(22, bold=True))
-        draw.text((self.char_width//2, 262), f"[ {grade} ]",
+        draw.text((self.char_width//2, 292), f"[ {grade} ]",
                   fill=gc, anchor='mm', font=self._get_font(12, bold=True))
 
-        draw.line([(28, 278), (self.char_width-28, 278)], fill=gc, width=1)
+        draw.line([(28, 308), (self.char_width-28, 308)], fill=gc, width=1)
 
         # Stats row
         col_w = (self.char_width - 36) // 3
@@ -473,19 +473,19 @@ class ImageGenerator:
                                            ("DEF", character['defense']),
                                            ("SPD", character['speed'])]):
             cx = 18 + col_w*i + col_w//2
-            self._draw_rounded_rect(draw, cx-26, 286, cx+26, 318,
+            self._draw_rounded_rect(draw, cx-26, 316, cx+26, 348,
                                      fill=self.colors['bg2'], outline=None, radius=6)
-            draw.text((cx, 298), str(val), fill=self.colors['text_white'],
+            draw.text((cx, 328), str(val), fill=self.colors['text_white'],
                       anchor='mm', font=self._get_font(16, bold=True))
-            draw.text((cx, 314), label, fill=gc, anchor='mm', font=self._get_font(8))
+            draw.text((cx, 344), label, fill=gc, anchor='mm', font=self._get_font(8))
 
         # HP/CE
-        draw.text((self.char_width//2, 332),
+        draw.text((self.char_width//2, 362),
                   f"❤️ {character['max_hp']}  ⚡ {character['max_ce']}",
                   fill=self.colors['text_white'], anchor='mm', font=self._get_font(11))
 
         # Technique
-        draw.text((self.char_width//2, 352), f"✦ {character['technique']}",
+        draw.text((self.char_width//2, 382), f"✦ {character['technique']}",
                   fill=accent, anchor='mm', font=self._get_font(11, bold=True))
 
         draw.line([(28, 368), (self.char_width-28, 368)], fill=gc, width=1)

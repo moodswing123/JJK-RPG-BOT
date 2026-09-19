@@ -29,6 +29,7 @@ def build_battle_commands(db, game, format_yen):
             "turn": 1,
             "player_hp": player["hp"],
             "spirit_hp": spirit["hp"],
+            "initiative": "player" if player.get("speed", 10) >= spirit.get("speed", 10) else "spirit",
             "unlimited_ce": bool(context.user_data.pop("unlimited_ce_battles", 0)),
         }
         char = db.get_character(player["character_id"])

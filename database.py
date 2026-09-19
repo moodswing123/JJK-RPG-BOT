@@ -723,6 +723,32 @@ class Database:
             ).fetchone()
             return self._parse_player(row) if row else None
 
+    def transfer_progress(self, source_id: int, destination_id: int) -> bool:
+        """Move progression and owned records from one account to another atomically."""
+        if source_id == destination_id:
+            return False
+        with self._conn() as conn:
+            source = conn.execute("SELECT * FROM players WHERE user_id=%s", (source_id,)).fetchone()
+            dest = conn.execute("SELECT * FROM players WHERE user_id=%s", (destination_id,)).fetchone()
+            if not source or not dest:
+                return False
+            source = dict(source)
+            protected = {'user_id', 'username', 'display_name', 'created_at', 'last_active_at'}
+            columns = [c for c in source if c not in protected]
+            assignments = ', '.join(f'"{c}"=%s' for c in columns)
+            conn.execute(f'UPDATE players SET {assignments} WHERE user_id=%s',
+                         [source[c] for c in columns] + [destination_id])
+            for table in ('missions', 'player_characters', 'user_domains'):
+                exists = conn.execute(
+                    "SELECT 1 FROM information_schema.tables WHERE table_schema='public' AND table_name=%s",
+                    (table,)).fetchone()
+                if not exists:
+                    continue
+                conn.execute(f'DELETE FROM "{table}" WHERE user_id=%s', (destination_id,))
+                conn.execute(f'UPDATE "{table}" SET user_id=%s WHERE user_id=%s',
+                             (destination_id, source_id))
+            return True
+
     def get_dashboard_credentials(self, user_id: int) -> Optional[Dict]:
         with self._conn() as conn:
             row = conn.execute(

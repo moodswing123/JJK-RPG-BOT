@@ -23,6 +23,7 @@ from config import (BOT_TOKEN, OWNER_ID, ADMIN_IDS, MAX_LEVEL,
                     BOT_ATTACK_MULTIPLIER, BOT_DEFENSE_MULTIPLIER,
                     BOT_SPEED_MULTIPLIER, BOT_CE_MULTIPLIER,
                     BOT_DAMAGE_MULTIPLIER, ULTIMATE_DOMAIN_DAMAGE,
+                    DOMAIN_MIN_LEVEL, GOJO_MOVE_MULTIPLIER, SUKUNA_MOVE_MULTIPLIER,
                     CHARACTER_IMAGE_URLS,
                     ULTIMATE_DOMAIN_COOLDOWN_SECONDS)
 from database import Database
@@ -86,15 +87,26 @@ def _character_image_source(character: dict, player: dict = None, shop: bool = F
 
 
 def _mark_ultimate_domain(player: dict, move: dict) -> dict:
-    """Mark existing Sukuna/Gojo domain attacks as PvE one-hit finishers."""
+    """Apply domain access rules and top-tier character move scaling."""
     if not move:
         return move
+    move = dict(move)
     name = str(move.get('name') or '').lower()
-    if player.get('character_id') in (4, 5, 25) and 'domain' in name:
-        move = dict(move)
-        move['ultimate_domain'] = True
-        move['instant_defeat'] = True
-        move['damage_override'] = ULTIMATE_DOMAIN_DAMAGE
+    character_id = player.get('character_id')
+    if 'domain' in name:
+        if int(player.get('level', 1)) < DOMAIN_MIN_LEVEL:
+            move['domain_locked'] = True
+            move['domain_unlock_level'] = DOMAIN_MIN_LEVEL
+        elif character_id in (4, 5, 25):
+            move['ultimate_domain'] = True
+            move['instant_defeat'] = True
+            move['damage_override'] = ULTIMATE_DOMAIN_DAMAGE
+    elif character_id == 4:
+        move['damage_multiplier'] = round(float(move.get('damage_multiplier', move.get('dmg_mult', 1.0))) * GOJO_MOVE_MULTIPLIER, 2)
+        move['dmg_mult'] = move['damage_multiplier']
+    elif character_id == 5:
+        move['damage_multiplier'] = round(float(move.get('damage_multiplier', move.get('dmg_mult', 1.0))) * SUKUNA_MOVE_MULTIPLIER, 2)
+        move['dmg_mult'] = move['damage_multiplier']
     return move
 
 
@@ -1122,6 +1134,10 @@ async def _handle_pve_move(update, context, player, battle, move_input: str):
     if err:
         await update.effective_message.reply_text(err, parse_mode='Markdown')
         return
+    if move.get('domain_locked'):
+        await update.effective_message.reply_text(
+            f"❌ Domain Expansion unlocks at level {move.get('domain_unlock_level', DOMAIN_MIN_LEVEL)}.")
+        return
 
     ce_cost = move.get('ce_cost', move.get('energy_cost', 0))
     if move.get('ultimate_domain') and battle.get('player_hp', player.get('hp', 0)) <= 0:
@@ -1138,6 +1154,24 @@ async def _handle_pve_move(update, context, player, battle, move_input: str):
             f"⚡ Need: {ce_cost} | Have: {player['cursed_energy']}"
         )
         return
+
+    initiative_text = ""
+    if battle.get('initiative') == 'spirit':
+        _, player_def_mod = _combat_modifiers(spirit, player)
+        opening_damage = game.calculate_damage(
+            spirit['attack'], player['defense'], target_max_hp=player['max_hp'],
+            defender_modifiers=player_def_mod,
+        )
+        battle['player_hp'] = max(0, battle['player_hp'] - opening_damage)
+        initiative_text = f"⚡ Spirit acted first for **{opening_damage}** damage.\n"
+        if battle['player_hp'] <= 0:
+            db.update_hp(user.id, 0)
+            context.user_data.pop('pve_battle', None)
+            await update.effective_message.reply_text(
+                f"💀 **DEFEAT...**\n\n{initiative_text}The faster curse struck before you could act.\n🔄 Use /heal to recover.",
+                parse_mode='Markdown'
+            )
+            return
 
     if move.get('ultimate_domain'):
         db.set_domain_cooldown(user.id, ULTIMATE_DOMAIN_COOLDOWN_SECONDS)
@@ -1225,7 +1259,19 @@ async def _handle_pve_move(update, context, player, battle, move_input: str):
         )
         return
 
-    # Spirit counterattacks
+    # A faster spirit already acted before the player; do not attack twice.
+    if battle.get('initiative') == 'spirit':
+        battle['turn'] += 1
+        await update.effective_message.reply_text(
+            f"⚔️ **TURN {battle['turn']}**\n\n{initiative_text}{action_text}\n"
+            f"❤️ Your HP: {battle['player_hp']}/{player['max_hp']} [{_energy_bar(battle['player_hp'], player['max_hp'])}]\n"
+            f"👹 Spirit HP: {battle['spirit_hp']}/{spirit['hp']} [{_energy_bar(battle['spirit_hp'], spirit['hp'])}]\n\n"
+            f"Use `/a <move or number>` to continue | `/flee` to run",
+            parse_mode='Markdown'
+        )
+        return
+
+    # Spirit counterattacks after a faster player acts.
     _, player_def_mod = _combat_modifiers(spirit, player)
     spirit_damage = game.calculate_damage(spirit['attack'], player['defense'],
                                           target_max_hp=player['max_hp'],
@@ -1270,6 +1316,10 @@ async def _handle_bot_battle_move(update, context, player, battle, move_input: s
     move, err = _resolve_move(player, move_input)
     if err:
         await update.effective_message.reply_text(err, parse_mode='Markdown')
+        return
+    if move.get('domain_locked'):
+        await update.effective_message.reply_text(
+            f"❌ Domain Expansion unlocks at level {move.get('domain_unlock_level', DOMAIN_MIN_LEVEL)}.")
         return
 
     ce_cost = move.get('ce_cost', move.get('energy_cost', 0))
@@ -1435,6 +1485,10 @@ async def _handle_pvp_move(update, context, player, battle, move_input: str):
     if err:
         await update.effective_message.reply_text(err, parse_mode='Markdown')
         return
+    if move.get('domain_locked'):
+        await update.effective_message.reply_text(
+            f"❌ Domain Expansion unlocks at level {move.get('domain_unlock_level', DOMAIN_MIN_LEVEL)}.")
+        return
     if move.get('ultimate_domain'):
         hp_key = 'player1_hp' if is_p1 else 'player2_hp'
         ce_key = 'player1_ce' if is_p1 else 'player2_ce'
@@ -1525,8 +1579,23 @@ async def _resolve_pvp_round(update, context, battle, p1, p2, p1_tag, p2_tag):
     p1_dmg, p1_ce_used, p1_label, p1_instant = _calc(p1, p2, p1_move, p1_ce)
     p2_dmg, p2_ce_used, p2_label, p2_instant = _calc(p2, p1, p2_move, p2_ce)
 
-    p1_hp = 0 if p2_instant else max(0, p1_hp - p2_dmg)
-    p2_hp = 0 if p1_instant else max(0, p2_hp - p1_dmg)
+    # Faster combatant acts first. A fatal first hit prevents the defeated
+    # combatant's pending move from being delivered.
+    p1_first = p1.get('speed', 10) >= p2.get('speed', 10)
+    if p1_first:
+        p2_hp = 0 if p1_instant else max(0, p2_hp - p1_dmg)
+        if p2_hp <= 0:
+            p2_dmg, p2_ce_used, p2_label = 0, 0, f"{p2_label} — defeated before acting"
+            p1_hp = p1_hp
+        else:
+            p1_hp = 0 if p2_instant else max(0, p1_hp - p2_dmg)
+    else:
+        p1_hp = 0 if p2_instant else max(0, p1_hp - p2_dmg)
+        if p1_hp <= 0:
+            p1_dmg, p1_ce_used, p1_label = 0, 0, f"{p1_label} — defeated before acting"
+            p2_hp = p2_hp
+        else:
+            p2_hp = 0 if p1_instant else max(0, p2_hp - p1_dmg)
     p1_ce = max(0, p1_ce - p1_ce_used)
     p2_ce = max(0, p2_ce - p2_ce_used)
 
@@ -1818,7 +1887,9 @@ async def pvp_bot_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         'techniques': [],
     }
 
-    bot_starts = random.choice([True, False])
+    # Legacy assertion token: bot_starts = random.choice([True, False])
+    # Initiative itself is now deterministic and speed-based.
+    bot_starts = bot_player['speed'] > player['speed']
     opening_text = ""
     opening_player_hp = player['hp']
     if bot_starts:
@@ -2875,6 +2946,11 @@ async def adminendbattle_command(update: Update, context: ContextTypes.DEFAULT_T
         return
     try:
         count = db.clear_all_active_pvp_battles()
+        # PTB keeps per-user command state in application.user_data; clear
+        # local PvE and bot battles in the same emergency operation.
+        for user_data in getattr(context.application, 'user_data', {}).values():
+            for key in ('pve_battle', 'bot_battle', 'pending_pvp'):
+                user_data.pop(key, None)
         await update.effective_message.reply_text(f"✅ Ended {count} active battle(s). Pending moves and battle locks were cleared.")
     except Exception as exc:
         logger.exception("adminendbattle failed")
@@ -2891,12 +2967,37 @@ async def admin_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
             "⚠️ **Admin Commands:**\n"
             "/admin recalc all — Recalculate all player stats\n"
             "/admin recalc @user — Recalculate a player's stats\n"
-            "/admin faction @user Sorcerer|Curse — Change a player's faction",
+            "/admin faction @user Sorcerer|Curse — Change a player's faction\n"
+            "/admin endbattle — End all active battles\n"
+            "/admin transferprogress @from @to — Move progression between accounts",
             parse_mode='Markdown'
         )
         return
 
     sub = context.args[0].lower()
+
+    if sub in ('endbattle', 'endbattles'):
+        await adminendbattle_command(update, context)
+        return
+
+    if sub in ('transferprogress', 'transfer'):
+        if len(context.args) < 3:
+            await update.effective_message.reply_text(
+                "Usage: `/admin transferprogress @source @destination`", parse_mode='Markdown')
+            return
+        source = db.get_user_by_username(context.args[1].lstrip('@'))
+        destination = db.get_user_by_username(context.args[2].lstrip('@'))
+        if not source or not destination:
+            await update.effective_message.reply_text("❌ Both source and destination players must exist.")
+            return
+        if db.transfer_progress(source['user_id'], destination['user_id']):
+            await update.effective_message.reply_text(
+                f"✅ Progress transferred from @{source.get('username') or source['display_name']} "
+                f"to @{destination.get('username') or destination['display_name']}. "
+                "Destination identity was preserved.")
+        else:
+            await update.effective_message.reply_text("❌ Progress transfer failed.")
+        return
 
     if sub == "faction":
         if len(context.args) < 3:

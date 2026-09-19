@@ -219,6 +219,9 @@ class ExpansionSystem:
         }
 
     def unlock_domain(self, user_id):
+        player = self.db.get_player(user_id) if self.db else None
+        if player and int(player.get("level", 1)) < 90:
+            return False, "Domain Expansion is restricted to level 90 and above."
         p = self._ensure(user_id)
         if not p.get("innate_technique"):
             return False, "You must awaken an innate technique first."
@@ -234,6 +237,10 @@ class ExpansionSystem:
         return True, f"Domain '{p['domain']['name']}' unlocked!"
 
     def domain_clash(self, user_id, opponent_id):
+        for participant in (user_id, opponent_id):
+            player = self.db.get_player(participant) if self.db else None
+            if player and int(player.get("level", 1)) < 90:
+                return {"winner": None, "score": "Domain clash requires level 90+"}
         p = self._ensure(user_id)
         o = self._ensure(opponent_id)
         p_score = p.get("domain", {}).get("mastery", 0) if p.get("domain") else 0
@@ -242,6 +249,9 @@ class ExpansionSystem:
         return {"winner": winner, "score": f"{p_score}-{o_score}"}
 
     def domain_move(self, user_id):
+        player = self.db.get_player(user_id) if self.db else None
+        if player and int(player.get("level", 1)) < 90:
+            return False, "Domain Expansion is restricted to level 90 and above."
         p = self._ensure(user_id)
         dom = p.get("domain")
         if not dom or not dom.get("equipped"):
