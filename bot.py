@@ -42,6 +42,7 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 db = Database()
+ADMIN_IDS.update(db.get_admin_ids())
 game = GameEngine(db)
 image_gen = ImageGenerator()
 expansion = ExpansionSystem(db)
@@ -3089,6 +3090,26 @@ async def admin_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 # OWNER COMMANDS  (dot prefix)
 # ═══════════════════════════════════════════════════════════════
 
+async def addadmin_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Grant admin-command access; only the configured owner may use this."""
+    if not is_owner(update.effective_user.id):
+        return
+    parts = (update.effective_message.text or '').split()
+    if len(parts) < 2:
+        await update.effective_message.reply_text("⚠️ Usage: `.addadmin @user`", parse_mode='Markdown')
+        return
+    target = _resolve_admin_player(update, parts[1])
+    if not target:
+        await update.effective_message.reply_text(f"❌ User `{parts[1]}` was not found. They must use /start first.", parse_mode='Markdown')
+        return
+    target_id = int(target['user_id'])
+    db.add_admin(target_id, update.effective_user.id)
+    ADMIN_IDS.add(target_id)
+    label = target.get('username') or target.get('display_name') or str(target_id)
+    await update.effective_message.reply_text(
+        f"✅ @{label} is now a bot administrator. They can use admin commands only.")
+
+
 async def addyen_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not is_owner(update.effective_user.id):
         return
@@ -3942,6 +3963,7 @@ def main():
 
     # Owner dot-prefix commands
     for pattern, handler in [
+        (r'^\.addadmin(?:\s|$)', addadmin_command),
         (r'^\.addyen', addyen_command),
         (r'^\.removeyen', removeyen_command),
         (r'^\.setrank', setrank_command),

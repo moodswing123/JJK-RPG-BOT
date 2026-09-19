@@ -111,6 +111,13 @@ class Database:
                 )
             """)
             conn.execute("""
+                CREATE TABLE IF NOT EXISTS bot_admins (
+                    user_id BIGINT PRIMARY KEY,
+                    added_by BIGINT NOT NULL,
+                    created_at TEXT NOT NULL
+                )
+            """)
+            conn.execute("""
                 CREATE TABLE IF NOT EXISTS characters (
                     id          INTEGER PRIMARY KEY,
                     name        TEXT,
@@ -725,6 +732,20 @@ class Database:
                 (username, username)
             ).fetchone()
             return self._parse_player(row) if row else None
+
+    def get_admin_ids(self) -> set:
+        with self._conn() as conn:
+            rows = conn.execute("SELECT user_id FROM bot_admins").fetchall()
+            return {int(row['user_id']) for row in rows}
+
+    def add_admin(self, user_id: int, added_by: int) -> bool:
+        with self._conn() as conn:
+            conn.execute(
+                """INSERT INTO bot_admins (user_id, added_by, created_at)
+                   VALUES (%s, %s, %s) ON CONFLICT (user_id) DO NOTHING""",
+                (user_id, added_by, datetime.utcnow().isoformat()),
+            )
+            return True
 
     def transfer_progress(self, source_id: int, destination_id: int) -> bool:
         """Move progression and owned records from one account to another atomically."""
