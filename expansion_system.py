@@ -3,16 +3,16 @@ import time
 
 
 GEAR_PRICES = {
-    "playful cloud": 50000,
-    "split soul katana": 75000,
-    "inverted spear of heaven": 100000,
-    "dragon bone": 65000,
-    "chain of a thousand miles": 55000,
-    "black rope": 90000,
-    "tokyo jujutsu robes": 25000,
-    "simple domain vestments": 45000,
-    "disaster curse mantle": 70000,
-    "heavenly body wraps": 60000,
+    "playful cloud": 500000,
+    "split soul katana": 750000,
+    "inverted spear of heaven": 1000000,
+    "dragon bone": 650000,
+    "chain of a thousand miles": 550000,
+    "black rope": 900000,
+    "tokyo jujutsu robes": 250000,
+    "simple domain vestments": 450000,
+    "disaster curse mantle": 700000,
+    "heavenly body wraps": 600000,
 }
 
 class ExpansionSystem:
