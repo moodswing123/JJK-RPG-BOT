@@ -3985,4 +3985,13 @@ def main():
 
 
 if __name__ == '__main__':
+    import asyncio
+    
+    # Manually create and assign an event loop for Python 3.12+
+    loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(loop)
+    
+    # Run your main script
     main()
+    
+
