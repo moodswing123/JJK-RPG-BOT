@@ -439,6 +439,18 @@ async def domain_expansion_command(update: Update, context: ContextTypes.DEFAULT
         battle_progress = p.get('battle_progress', 0)
         total_wins = p.get('total_wins', 0)
         refinement = p['domain_refinement']
+        player = db.get_player(user.id) or {}
+        level = int(player.get('level', 1) or 1)
+        requirements = []
+        if level < DOMAIN_MIN_LEVEL:
+            requirements.append(f"Level {DOMAIN_MIN_LEVEL} (you are Level {level})")
+        if total_wins < 500:
+            requirements.append(f"500 wins (you need {500 - total_wins} more)")
+        eligibility_text = (
+            "✅ You meet the domain requirements. Use `/a domain` in battle."
+            if not requirements else
+            "🔒 Battle activation locked until: " + " and ".join(requirements) + "."
+        )
         if refinement >= 1:
             next_text = (
                 f"⚔️ Battle progress to next refinement: {battle_progress}/500 wins\n"
@@ -454,6 +466,7 @@ async def domain_expansion_command(update: Update, context: ContextTypes.DEFAULT
             f"Domain: {p['domain_name'] or 'Not unlocked'}\n"
             f"Refinement: {refinement}\n"
             f"Mastery: {p['domain_mastery']}/100\n"
+            f"{eligibility_text}\n"
             + next_text
             + (
                 "✨ Refinement is earned through gameplay. Every 500 wins grants +1 Refinement.\n"
