@@ -4,6 +4,7 @@ Database Manager for JJK Bot — PostgreSQL (Neon) backend
 
 import json
 import random
+import unicodedata
 import psycopg2
 import psycopg2.extras
 from contextlib import contextmanager
@@ -115,6 +116,14 @@ class Database:
                 CREATE TABLE IF NOT EXISTS bot_admins (
                     user_id BIGINT PRIMARY KEY,
                     added_by BIGINT NOT NULL,
+                    created_at TEXT NOT NULL
+                )
+            """)
+            conn.execute("""
+                CREATE TABLE IF NOT EXISTS bot_bans (
+                    user_id BIGINT PRIMARY KEY,
+                    banned_by BIGINT NOT NULL,
+                    reason TEXT,
                     created_at TEXT NOT NULL
                 )
             """)
@@ -370,18 +379,18 @@ class Database:
              "Nah, I'd win.",
              'Limitless / Six Eyes', 150, 120, 130, 200, 200, 10000000,
              json.dumps([
-                 {"num": 1, "name": "Hollow Purple", "ce_cost": 30, "dmg_mult": 3.0,
+                 {"num": 1, "name": "Hollow Purple", "ce_cost": 30, "dmg_mult": 6.0,
                   "description": "Merges Red and Blue into devastating orb — 3.0x damage", "effect": "Erases everything in its path"},
                  {"num": 2, "name": "Domain Expansion: Unlimited Void", "ce_cost": 40, "dmg_mult": 3.5,
                   "description": "Traps opponents in infinite information — 3.5x damage", "effect": "Opponent skips next turn, overwhelmed by infinity"},
-                 {"num": 3, "name": "Limitless: Blue", "ce_cost": 20, "dmg_mult": 2.0,
+                 {"num": 3, "name": "Limitless: Blue", "ce_cost": 20, "dmg_mult": 5.0,
                   "description": "Gravitational attraction force — 2.0x damage", "effect": "Pulls opponent in, guaranteed hit"},
              ])),
             (5, 'Ryomen Sukuna', 'Special Grade',
              "I'm the king of curses!",
              'Dismantle / Cleave', 155, 125, 135, 210, 210, 10000000,
              json.dumps([
-                 {"num": 1, "name": "Dismantle", "ce_cost": 20, "dmg_mult": 2.5,
+                 {"num": 1, "name": "Dismantle", "ce_cost": 20, "dmg_mult": 10.0,
                   "description": "Omnidirectional slashing — 2.5x damage", "effect": "Cuts through any defense"},
                  {"num": 2, "name": "Cleave", "ce_cost": 25, "dmg_mult": 2.8,
                   "description": "Scales to target's durability — 2.8x damage", "effect": "Bonus damage against high-defense targets"},
@@ -581,9 +590,9 @@ class Database:
              json.dumps([
                  {"num": 1, "name": "Malevolent Shrine Slash", "ce_cost": 30, "dmg_mult": 3.0,
                   "description": "Ancient Sukuna slash — 3.0x damage", "effect": "Destroys terrain, no defense possible"},
-                 {"num": 2, "name": "Fire Arrow", "ce_cost": 35, "dmg_mult": 3.2,
+                 {"num": 2, "name": "Fire Arrow", "ce_cost": 35, "dmg_mult": 8.0,
                   "description": "Heian-era fire technique — 3.2x damage", "effect": "Burn: 25 damage next 2 turns"},
-                 {"num": 3, "name": "World Cutting Slash", "ce_cost": 50, "dmg_mult": 4.0,
+                 {"num": 3, "name": "World Cutting Slash", "ce_cost": 50, "dmg_mult": 8.0,
                   "description": "The most powerful slash in existence — 4.0x damage", "effect": "Cleaves through all defenses and domains"},
              ])),
             (24, 'Geto (Cursed)', 'Special Grade',
@@ -781,6 +790,25 @@ class Database:
                 conn.execute(f'DELETE FROM "{table}" WHERE user_id=%s', (destination_id,))
                 conn.execute(f'UPDATE "{table}" SET user_id=%s WHERE user_id=%s',
                              (destination_id, source_id))
+            return True
+
+    def is_banned(self, user_id: int) -> bool:
+        with self._conn() as conn:
+            return bool(conn.execute("SELECT 1 FROM bot_bans WHERE user_id=%s", (user_id,)).fetchone())
+
+    def set_banned(self, user_id: int, banned_by: int, reason: str = '') -> bool:
+        with self._conn() as conn:
+            conn.execute(
+                """INSERT INTO bot_bans (user_id,banned_by,reason,created_at)
+                   VALUES (%s,%s,%s,%s)
+                   ON CONFLICT (user_id) DO UPDATE SET banned_by=%s, reason=%s""",
+                (user_id, banned_by, reason, datetime.utcnow().isoformat(), banned_by, reason),
+            )
+            return True
+
+    def clear_ban(self, user_id: int) -> bool:
+        with self._conn() as conn:
+            conn.execute("DELETE FROM bot_bans WHERE user_id=%s", (user_id,))
             return True
 
     def get_dashboard_credentials(self, user_id: int) -> Optional[Dict]:
@@ -1442,6 +1470,29 @@ class Database:
             )
         return True
 
+    def delete_clan(self, clan_key: str) -> bool:
+        """Delete a clan and clear its membership without deleting players."""
+        with self._conn() as conn:
+            row = conn.execute("SELECT 1 FROM clans WHERE clan_key=%s", (clan_key,)).fetchone()
+            if not row:
+                return False
+            conn.execute("UPDATE players SET clan_key=NULL WHERE clan_key=%s", (clan_key,))
+            conn.execute("DELETE FROM clan_transactions WHERE clan_key=%s", (clan_key,))
+            conn.execute("DELETE FROM clans WHERE clan_key=%s", (clan_key,))
+            return True
+
+    def prune_clans(self, allowed_names=('zenin', 'kamo', 'gojo')) -> int:
+        """Keep at most the canonical Zenin, Kamo, and Gojo clans."""
+        kept_categories = set()
+        for clan in self.get_clans():
+            normalized = ''.join(ch for ch in unicodedata.normalize('NFKC', str(clan.get('name', ''))).casefold() if ch.isalnum())
+            category = next((name for name in allowed_names if name in normalized), None)
+            if category and category not in kept_categories:
+                kept_categories.add(category)
+            else:
+                self.delete_clan(clan['clan_key'])
+        return len(kept_categories)
+
     def clan_donate(self, clan_key: str, leader_id: int, recipient_id: int, amount: int) -> Dict:
         if amount <= 0:
             return {'ok': False, 'reason': 'amount'}
@@ -1469,6 +1520,28 @@ class Database:
                 (clan_key, leader_id, recipient_id, amount, now)
             )
             return {'ok': True, 'balance': int(clan['treasury']) - amount}
+
+    def clan_contribute(self, clan_key: str, user_id: int, amount: int) -> Dict:
+        if amount <= 0:
+            return {'ok': False, 'reason': 'amount'}
+        with self._conn() as conn:
+            clan = conn.execute("SELECT treasury FROM clans WHERE clan_key=%s FOR UPDATE", (clan_key,)).fetchone()
+            player = conn.execute("SELECT yen FROM players WHERE user_id=%s FOR UPDATE", (user_id,)).fetchone()
+            if not clan:
+                return {'ok': False, 'reason': 'clan'}
+            if not player:
+                return {'ok': False, 'reason': 'player'}
+            if int(player['yen']) < amount:
+                return {'ok': False, 'reason': 'funds', 'balance': int(player['yen'])}
+            now = datetime.now().isoformat()
+            conn.execute("UPDATE players SET yen=yen-%s WHERE user_id=%s", (amount, user_id))
+            conn.execute("UPDATE clans SET treasury=treasury+%s, updated_at=%s WHERE clan_key=%s",
+                         (amount, now, clan_key))
+            conn.execute(
+                """INSERT INTO clan_transactions (clan_key,actor_id,recipient_id,amount,transaction_type,created_at)
+                   VALUES (%s,%s,NULL,%s,'contribution',%s)""",
+                (clan_key, user_id, amount, now))
+            return {'ok': True, 'balance': int(clan['treasury']) + amount}
 
     def get_shop_item_by_name(self, name: str) -> Optional[Dict]:
         with self._conn() as conn:
@@ -1524,6 +1597,10 @@ class Database:
 
     def get_active_pvp_battle(self, user_id: int, chat_id: int) -> Optional[Dict]:
         with self._conn() as conn:
+            conn.execute(
+                "UPDATE pvp_battles SET status='finished', p1_move=NULL, p2_move=NULL "
+                "WHERE status='active' AND created_at::timestamp < NOW() - INTERVAL '5 minutes'"
+            )
             row = conn.execute(
                 """SELECT * FROM pvp_battles WHERE chat_id=%s AND status='active'
                    AND (player1_id=%s OR player2_id=%s) ORDER BY battle_id DESC LIMIT 1""",

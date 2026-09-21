@@ -477,6 +477,9 @@ class ExpansionSystem:
         if action == "create":
             if not value:
                 return False, "Usage: `/clan create <clan name>`"
+            self._load_persistent_clans()
+            if len(self.clans) >= 3:
+                return False, "The game currently supports only three clans. Join an existing clan."
             cname_key = value.lower().strip()
             if p.get("clan"):
                 return False, f"You are already in clan **{p['clan']}**. Leave first with `/clan leave`."
@@ -564,17 +567,18 @@ class ExpansionSystem:
             cname_key = p.get("clan")
             if not cname_key:
                 return False, "You are not in a clan. Join one first."
-            # Deduct from player yen
             if self.db:
-                player_data = self.db.get_player(user_id)
-                if not player_data or player_data.get("yen", 0) < amount:
-                    return False, f"Not enough yen. You have ¥{player_data.get('yen', 0):,}."
-                self.db.deduct_yen(user_id, amount)
+                result = self.db.clan_contribute(cname_key, user_id, amount)
+                if not result.get('ok'):
+                    if result.get('reason') == 'funds':
+                        return False, f"Not enough yen. You have ¥{result.get('balance', 0):,}."
+                    return False, "Your clan no longer exists." if result.get('reason') == 'clan' else "Contribution failed."
             self._load_persistent_clans()
             c = self.clans.get(cname_key)
             if not c:
                 return False, "Your clan no longer exists."
-            c["treasury"] = c.get("treasury", 0) + amount
+            if not self.db:
+                c["treasury"] = c.get("treasury", 0) + amount
             # Level up clan every 1,000,000 yen
             level = max(1, c["treasury"] // 1_000_000 + 1)
             c["level"] = level

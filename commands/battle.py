@@ -5,6 +5,7 @@ this module owns the user-facing battle start and flee command handlers.
 """
 from telegram import Update
 from telegram.ext import ContextTypes
+import time
 
 
 def build_battle_commands(db, game, format_yen):
@@ -30,6 +31,7 @@ def build_battle_commands(db, game, format_yen):
             "player_hp": player["hp"],
             "spirit_hp": spirit["hp"],
             "initiative": "player" if player.get("speed", 10) >= spirit.get("speed", 10) else "spirit",
+            "started_at": time.time(),
             "unlimited_ce": bool(context.user_data.pop("unlimited_ce_battles", 0)),
         }
         char = db.get_character(player["character_id"])

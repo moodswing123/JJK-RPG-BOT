@@ -12,12 +12,13 @@ import os
 import re
 import signal
 import sys
+import time
 from datetime import datetime
 from typing import Optional
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup, InputMediaPhoto
 from telegram.ext import (
     Application, CommandHandler, MessageHandler,
-    CallbackQueryHandler, ContextTypes, filters
+    CallbackQueryHandler, ContextTypes, ApplicationHandlerStop, filters
 )
 from config import (BOT_TOKEN, OWNER_ID, ADMIN_IDS, MAX_LEVEL,
                     BOT_ATTACK_MULTIPLIER, BOT_DEFENSE_MULTIPLIER,
@@ -42,7 +43,10 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 db = Database()
-ADMIN_IDS.update(db.get_admin_ids())
+if hasattr(db, 'prune_clans'):
+    db.prune_clans()
+if hasattr(db, 'get_admin_ids'):
+    ADMIN_IDS.update(db.get_admin_ids())
 game = GameEngine(db)
 image_gen = ImageGenerator()
 expansion = ExpansionSystem(db)
@@ -108,6 +112,35 @@ def _resolve_admin_player(update: Update, raw: str):
     return None
 
 
+def _active_battle_for_user(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Return the user's active battle across PvE, bot, and persistent PvP."""
+    for key in ('pve_battle', 'bot_battle'):
+        battle = context.user_data.get(key)
+        if battle and time.time() - float(battle.get('started_at', time.time())) >= 300:
+            context.user_data.pop(key, None)
+            battle = None
+        if battle:
+            return 'PvE battle' if key == 'pve_battle' else 'bot battle'
+    chat = update.effective_chat
+    if chat and db.get_active_pvp_battle(update.effective_user.id, chat.id):
+        return 'PvP battle'
+    return None
+
+
+async def banned_user_guard(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    user = update.effective_user
+    if user and not is_owner(user.id) and not is_admin(user.id) and db.is_banned(user.id):
+        if update.effective_message:
+            await update.effective_message.reply_text("⛔ You are banned from using this bot.")
+        raise ApplicationHandlerStop
+
+
+def _available_move_slots(level: int) -> int:
+    """Levels 1-30 have three slots; one more unlocks each ten levels after."""
+    level = max(1, int(level or 1))
+    return min(10, 3 if level <= 30 else 3 + ((level - 1) // 10 - 2))
+
+
 def _mark_ultimate_domain(player: dict, move: dict) -> dict:
     """Apply domain access rules and top-tier character move scaling."""
     if not move:
@@ -126,7 +159,7 @@ def _mark_ultimate_domain(player: dict, move: dict) -> dict:
     elif character_id == 4:
         move['damage_multiplier'] = round(float(move.get('damage_multiplier', move.get('dmg_mult', 1.0))) * GOJO_MOVE_MULTIPLIER, 2)
         move['dmg_mult'] = move['damage_multiplier']
-    elif character_id == 5:
+    elif character_id in (5, 23):
         move['damage_multiplier'] = round(float(move.get('damage_multiplier', move.get('dmg_mult', 1.0))) * SUKUNA_MOVE_MULTIPLIER, 2)
         move['dmg_mult'] = move['damage_multiplier']
     return move
@@ -136,8 +169,28 @@ def _combat_modifiers(attacker: dict, defender: dict, move: dict = None):
     """Combine character passives with bounded move-specific interactions."""
     attack_mod = dict(game.character_modifiers(attacker))
     defend_mod = dict(game.character_modifiers(defender))
+    for gear in expansion.gear(attacker.get('user_id')) if attacker.get('user_id') else []:
+        if not gear.get('equipped'):
+            continue
+        level = max(1, int(gear.get('level', 1)))
+        name = str(gear.get('gear_name', '')).lower()
+        if 'split soul' in name:
+            attack_mod['defense_penetration'] = min(.50, attack_mod.get('defense_penetration', 0) + .04 * level)
+        elif 'dragon bone' in name:
+            attack_mod['crit_bonus'] = min(.15, attack_mod.get('crit_bonus', 0) + .02 * level)
+        elif 'playful cloud' in name or 'robe' in name or 'vestment' in name:
+            attack_mod['damage_multiplier'] = min(1.35, attack_mod.get('damage_multiplier', 1.0) + .03 * level)
+        elif 'heavenly body' in name:
+            attack_mod['dodge_chance'] = min(.20, attack_mod.get('dodge_chance', 0) + .01 * level)
+    for gear in expansion.gear(defender.get('user_id')) if defender.get('user_id') else []:
+        if not gear.get('equipped'):
+            continue
+        level = max(1, int(gear.get('level', 1)))
+        name = str(gear.get('gear_name', '')).lower()
+        if 'playful cloud' in name or 'robe' in name or 'vestment' in name or 'body wrap' in name:
+            defend_mod['damage_reduction'] = min(.35, defend_mod.get('damage_reduction', 0) + .03 * level)
     move_name = str((move or {}).get('name') or '').lower()
-    if attacker.get('character_id') == 5 and ('cleave' in move_name or 'world cutting' in move_name):
+    if attacker.get('character_id') in (5, 23) and ('cleave' in move_name or 'world cutting' in move_name or 'dismantle' in move_name):
         attack_mod['defense_penetration'] = min(.35, attack_mod.get('defense_penetration', 0) + .10)
     if attacker.get('character_id') == 25 and ('star platinum' in move_name or 'ora ora' in move_name):
         attack_mod['crit_bonus'] = min(.10, attack_mod.get('crit_bonus', 0) + .02)
@@ -1112,7 +1165,7 @@ async def attack_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         char_attacks = char.get('attacks', []) if char else []
         techs = player.get('techniques') or []
 
-        MAX_MOVES = 7
+        MAX_MOVES = _available_move_slots(player.get('level', 1))
         slots_used = len(char_attacks) + len(techs)
 
         text = "🔮 **Your Moves**\n" + "━" * 24 + "\n\n"
@@ -1960,6 +2013,7 @@ async def pvp_bot_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         # Initialization only: a bot never starts above the player's current HP.
         'bot_hp': min(bot_player['max_hp'], player['hp']),
         'initiative': 'bot' if bot_starts else 'player',
+        'started_at': time.time(),
         'unlimited_ce': bool(context.user_data.pop('unlimited_ce_battles', 0)),
     }
     player_char = db.get_character(player['character_id'])
@@ -2108,6 +2162,11 @@ async def daily_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def heal_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
+    battle_name = _active_battle_for_user(update, context)
+    if battle_name:
+        await update.effective_message.reply_text(
+            f"❌ You cannot heal during a {battle_name}. Use a battle skill that grants healing instead.")
+        return
     player = db.get_player(user.id)
     if not player:
         await update.effective_message.reply_text("❌ Use /start first!")
@@ -2132,6 +2191,11 @@ async def heal_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def energy_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
+    battle_name = _active_battle_for_user(update, context)
+    if battle_name:
+        await update.effective_message.reply_text(
+            f"❌ You cannot replenish cursed energy during a {battle_name}. Use a skill that grants CE instead.")
+        return
     player = db.get_player(user.id)
     if not player:
         await update.effective_message.reply_text("❌ Use /start first!")
@@ -2342,11 +2406,19 @@ async def learn_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.effective_message.reply_text("❌ Use /start first!")
         return
     if not context.args:
+        available = []
+        for technique in db.get_all_techniques():
+            if technique.get('character_id') not in (None, player.get('character_id')):
+                continue
+            required = int(technique.get('level_required') or 1)
+            if player.get('level', 1) >= required:
+                available.append(f"• **{technique['name']}** — {technique['damage_multiplier']}x damage")
+        slots = _available_move_slots(player.get('level', 1))
         await update.effective_message.reply_text(
-            "⚠️ **Usage:** `/learn [skill name]`\n\n"
-            "Buy technique scrolls from /shop first, then learn them here.",
-            parse_mode='Markdown'
-        )
+            f"🔮 **Techniques available to learn** (level {player.get('level', 1)})\n"
+            f"Slots: {len(player.get('techniques') or [])}/{slots - len((db.get_character(player.get('character_id')) or {}).get('attacks', []))}\n\n"
+            + ("\n".join(available) if available else "No techniques are currently available."),
+            parse_mode='Markdown')
         return
 
     skill_name = ' '.join(context.args)
@@ -2383,7 +2455,7 @@ async def learn_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     f"You are Level {player.get('level', 1)}.", parse_mode='Markdown')
                 return
             char = db.get_character(player.get('character_id')) if player.get('character_id') else None
-            if len(char.get('attacks', []) if char else []) + len(player.get('techniques') or []) >= 7:
+            if len(char.get('attacks', []) if char else []) + len(player.get('techniques') or []) >= _available_move_slots(player.get('level', 1)):
                 await update.effective_message.reply_text("🔒 Your battle move slots are full.")
                 return
             db.learn_technique(user.id, hidden['name'])
@@ -2432,7 +2504,7 @@ async def learn_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     # Enforce 7-move cap (character attacks + learned techniques)
-    MAX_MOVES = 7
+    MAX_MOVES = _available_move_slots(player.get('level', 1))
     char = db.get_character(player['character_id']) if player.get('character_id') else None
     char_attacks = char.get('attacks', []) if char else []
     current_techs = player.get('techniques') or []
@@ -2530,6 +2602,17 @@ async def use_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     full_args = ' '.join(context.args)
+    battle_name = _active_battle_for_user(update, context)
+    if battle_name:
+        requested = full_args.lower()
+        inventory_preview = db.get_inventory(user.id)
+        candidate = next((i for i in inventory_preview if i['name'].lower() == requested), None)
+        if not candidate:
+            candidate = next((i for i in inventory_preview if i['name'].lower().startswith(requested)), None)
+        if candidate and candidate.get('type') in ('consumable', 'elixir'):
+            await update.effective_message.reply_text(
+                f"❌ You cannot use elixirs or consumables during a {battle_name}.")
+            return
 
     # Handle "equip domain" — route to the domain equip handler
     if full_args.lower() in ("equip domain", "equipdomain"):
@@ -2570,6 +2653,10 @@ async def use_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def _use_domain_blueprint(update, player, user_id, domain_name):
+    if int(player.get('level', 1)) < DOMAIN_MIN_LEVEL:
+        await update.effective_message.reply_text(
+            f"❌ Domain Expansion is unavailable before level {DOMAIN_MIN_LEVEL}.")
+        return
     items = db.get_inventory(user_id)
     blueprint = next((i for i in items if i['name'].lower() == 'domain expansion blueprint'), None)
     if not blueprint:
@@ -2626,8 +2713,8 @@ async def _apply_item_use(update, player, user_id, item, context=None):
     if item_type in ('consumable', 'elixir'):
         results = []
         ce_gained = effect.get('ce', 0)
-        hp_gained = effect.get('hp', 0)
-        xp_gained = effect.get('xp', 0)
+        hp_gained = int(effect.get('hp', 0) * 3)
+        xp_gained = int(effect.get('xp', 0) * 3)
         ce_perm = effect.get('ce_permanent', 0)
 
         if effect.get('full_restore_hp'):
@@ -3004,6 +3091,42 @@ async def adminendbattle_command(update: Update, context: ContextTypes.DEFAULT_T
         logger.exception("adminendbattle failed")
         await update.effective_message.reply_text("❌ Could not end active battles. Check /debug for database status.")
 
+
+async def adminban_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not is_admin(update.effective_user.id):
+        await update.effective_message.reply_text("⛔ Admin access required.")
+        return
+    if not context.args:
+        await update.effective_message.reply_text("Usage: /adminban @user [reason]")
+        return
+    target = _resolve_admin_player(update, context.args[0])
+    if not target:
+        await update.effective_message.reply_text("❌ User not found. They must use /start first.")
+        return
+    if is_owner(target['user_id']):
+        await update.effective_message.reply_text("❌ The bot owner cannot be banned.")
+        return
+    db.set_banned(target['user_id'], update.effective_user.id, ' '.join(context.args[1:]))
+    await update.effective_message.reply_text(
+        f"✅ @{target.get('username') or target.get('display_name')} is banned from using the bot.")
+
+
+async def adminunban_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    if not is_admin(update.effective_user.id):
+        await update.effective_message.reply_text("⛔ Admin access required.")
+        return
+    if not context.args:
+        await update.effective_message.reply_text("Usage: /admin unban @user")
+        return
+    target = _resolve_admin_player(update, context.args[0])
+    if not target:
+        await update.effective_message.reply_text("❌ User not found.")
+        return
+    db.clear_ban(target['user_id'])
+    await update.effective_message.reply_text(
+        f"✅ @{target.get('username') or target.get('display_name')} can use the bot again.")
+
+
 async def admin_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     if not is_admin(user.id):
@@ -3026,6 +3149,10 @@ async def admin_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     if sub in ('endbattle', 'endbattles'):
         await adminendbattle_command(update, context)
+        return
+
+    if sub in ('unban', 'adminunban'):
+        await adminunban_command(update, context)
         return
 
     if sub in ('transferprogress', 'transfer'):
@@ -3135,6 +3262,27 @@ async def addadmin_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     label = target.get('username') or target.get('display_name') or str(target_id)
     await update.effective_message.reply_text(
         f"✅ @{label} is now a bot administrator. They can use admin commands only.")
+
+
+async def deleteclan_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Owner-only permanent clan deletion; members are returned to no clan."""
+    if not is_owner(update.effective_user.id):
+        return
+    if not context.args:
+        await update.effective_message.reply_text("Usage: `.deleteclan <clan name>`")
+        return
+    clan_name = ' '.join(context.args).strip()
+    clans = db.get_clans()
+    target = next((c for c in clans if c['clan_key'].casefold() == clan_name.casefold()), None)
+    if not target:
+        target = next((c for c in clans if c['name'].casefold() == clan_name.casefold()), None)
+    if not target:
+        await update.effective_message.reply_text("❌ Clan not found. Use `/clan status` to verify its name.")
+        return
+    db.delete_clan(target['clan_key'])
+    expansion.clans.pop(target['clan_key'], None)
+    await update.effective_message.reply_text(
+        f"✅ Clan **{target['name']}** deleted. Its members were not deleted.", parse_mode='Markdown')
 
 
 async def addyen_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -3982,7 +4130,9 @@ def main():
 
     # Admin
     application.add_handler(CommandHandler("adminendbattle", adminendbattle_command))
+    application.add_handler(CommandHandler("adminban", adminban_command))
     application.add_handler(CommandHandler("admin", admin_command))
+    application.add_handler(MessageHandler(filters.ALL, banned_user_guard), group=-1)
 
     # Debug — owner-only full diagnostic
     application.add_handler(CommandHandler("debug", debug_command))
@@ -3991,6 +4141,7 @@ def main():
     # Owner dot-prefix commands
     for pattern, handler in [
         (r'^\.addadmin(?:\s|$)', addadmin_command),
+        (r'^\.deleteclan(?:\s|$)', deleteclan_command),
         (r'^\.addyen', addyen_command),
         (r'^\.removeyen', removeyen_command),
         (r'^\.setrank', setrank_command),

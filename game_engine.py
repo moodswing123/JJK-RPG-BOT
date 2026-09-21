@@ -35,7 +35,7 @@ class GameEngine:
     def character_modifiers(player: Dict) -> Dict:
         """Return bounded passives while preserving distinct character identity."""
         cid = player.get('character_id')
-        if cid == 5:
+        if cid in (5, 23):
             return {'damage_multiplier': SUKUNA_DAMAGE_MULTIPLIER,
                     'defense_penetration': SUKUNA_DEFENSE_PENETRATION,
                     'damage_reduction': 0.0, 'crit_bonus': 0.0,
