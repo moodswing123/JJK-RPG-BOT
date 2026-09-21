@@ -149,9 +149,11 @@ def _mark_ultimate_domain(player: dict, move: dict) -> dict:
     name = str(move.get('name') or '').lower()
     character_id = player.get('character_id')
     if 'domain' in name:
-        if int(player.get('level', 1)) < DOMAIN_MIN_LEVEL:
+        eligible, _ = _domain_gate(player)
+        if not eligible:
             move['domain_locked'] = True
             move['domain_unlock_level'] = DOMAIN_MIN_LEVEL
+            move['domain_lock_reason'] = _domain_gate(player)[1]
         elif character_id in (4, 5, 25):
             move['ultimate_domain'] = True
             move['instant_defeat'] = True
@@ -196,6 +198,26 @@ def _combat_modifiers(attacker: dict, defender: dict, move: dict = None):
         attack_mod['crit_bonus'] = min(.10, attack_mod.get('crit_bonus', 0) + .02)
     return attack_mod, defend_mod
 
+
+def _is_domain_move_name(name: str) -> bool:
+    return 'domain expansion' in str(name or '').lower() or 'domain' in str(name or '').lower()
+
+
+def _non_domain_attacks(character: dict | None) -> list:
+    return [attack for attack in (character or {}).get('attacks', [])
+            if not _is_domain_move_name(attack.get('name'))]
+
+
+def _domain_gate(player: dict) -> tuple[bool, str]:
+    """Every domain path requires level 90 and Refinement 1 (500 wins)."""
+    level = int(player.get('level', 1) or 1)
+    wins = int(player.get('wins', 0) or 0)
+    if level < DOMAIN_MIN_LEVEL:
+        return False, f"Domain Expansion unlocks at Level {DOMAIN_MIN_LEVEL}."
+    if wins < 500:
+        return False, f"Domain Expansion requires Refinement 1 — you need {500 - wins} more wins."
+    return True, ''
+
 def _resolve_move(player: dict, move_input: str):
     """
     Resolve a move string (name or number) to a (tech_or_attack_dict, label, ce_cost, dmg_mult).
@@ -221,14 +243,30 @@ def _resolve_move(player: dict, move_input: str):
             )
         return _mark_ultimate_domain(player, expansion_move), None
     if move_lower in ('domain', 'domain expansion'):
+        eligible, gate_error = _domain_gate(player)
+        if not eligible:
+            return None, f"❌ {gate_error}"
+        character = db.get_character(player.get('character_id')) if player.get('character_id') else None
+        character_domain = next(
+            (attack for attack in (character or {}).get('attacks', []) if _is_domain_move_name(attack.get('name'))),
+            None,
+        )
+        if character_domain:
+            return _mark_ultimate_domain(player, {
+                'name': character_domain['name'],
+                'ce_cost': character_domain.get('ce_cost', 0),
+                'damage_multiplier': character_domain.get('dmg_mult', 1.0),
+                'description': character_domain.get('description', ''),
+                'effect': character_domain.get('effect', ''),
+            }), None
         domain_ok, domain_move = expansion.domain_move(player['user_id'])
         if not domain_ok:
             return None, f"❌ {domain_move}"
         return _mark_ultimate_domain(player, domain_move), None
 
-    # Character numbered attacks (1, 2, 3)
+    # Character numbered attacks (domain expansions are separate /domain moves)
     char = db.get_character(player.get('character_id')) if player.get('character_id') else None
-    char_attacks = char.get('attacks', []) if char else []
+    char_attacks = _non_domain_attacks(char)
 
     if move_lower.isdigit():
         num = int(move_lower)
@@ -250,7 +288,7 @@ def _resolve_move(player: dict, move_input: str):
                 }), None
 
         # 4-7 = learned techniques (offset by number of char attacks)
-        techs = player.get('techniques') or []
+        techs = [name for name in (player.get('techniques') or []) if not _is_domain_move_name(name)]
         tech_index = num - len(char_attacks) - 1
         if 0 <= tech_index < len(techs):
             t_name = techs[tech_index]
@@ -275,6 +313,8 @@ def _resolve_move(player: dict, move_input: str):
 
     # Learned techniques
     for t_name in (player.get('techniques') or []):
+        if _is_domain_move_name(t_name):
+            continue
         if t_name.lower() == move_lower:
             tech = db.get_technique(t_name)
             if tech:
@@ -282,6 +322,8 @@ def _resolve_move(player: dict, move_input: str):
 
     # Partial match for techniques
     for t_name in (player.get('techniques') or []):
+        if _is_domain_move_name(t_name):
+            continue
         if move_lower in t_name.lower():
             tech = db.get_technique(t_name)
             if tech:
@@ -929,14 +971,15 @@ async def profile_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     character = db.get_character(player['character_id']) if player['character_id'] else None
-    char_attacks = character.get('attacks', []) if character else []
+    char_attacks = _non_domain_attacks(character)
     domain = db.get_user_domain(user.id)
 
     # Techniques the player can still learn (all techniques - already learned)
     all_techs = db.get_all_techniques()
     learned = set(player.get('techniques') or [])
     available_to_learn = [t for t in all_techs
-                          if t['name'] not in learned and t.get('id', 0) < 21]
+                          if t['name'] not in learned and t.get('id', 0) < 21
+                          and not _is_domain_move_name(t.get('name'))]
 
     # Build equipped techniques display
     if player['techniques']:
@@ -1045,7 +1088,7 @@ async def profile_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 def _build_char_page(characters, page: int, player=None):
     char = characters[page]
     total = len(characters)
-    attacks = char.get('attacks', [])
+    attacks = _non_domain_attacks(char)
 
     atk_lines = "\n".join(
         f"  {a['num']}. **{a['name']}** — CE:{a['ce_cost']} | {a['dmg_mult']}x\n     _{a['description']}_"
@@ -1162,8 +1205,8 @@ async def attack_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     # No arguments — show move list
     if not context.args:
         char = db.get_character(player['character_id']) if player['character_id'] else None
-        char_attacks = char.get('attacks', []) if char else []
-        techs = player.get('techniques') or []
+        char_attacks = _non_domain_attacks(char)
+        techs = [name for name in (player.get('techniques') or []) if not _is_domain_move_name(name)]
 
         MAX_MOVES = _available_move_slots(player.get('level', 1))
         slots_used = len(char_attacks) + len(techs)
@@ -1236,7 +1279,7 @@ async def _handle_pve_move(update, context, player, battle, move_input: str):
         return
     if move.get('domain_locked'):
         await update.effective_message.reply_text(
-            f"❌ Domain Expansion unlocks at level {move.get('domain_unlock_level', DOMAIN_MIN_LEVEL)}.")
+            f"❌ {move.get('domain_lock_reason', f'Domain Expansion unlocks at level {DOMAIN_MIN_LEVEL}.')}")
         return
 
     ce_cost = move.get('ce_cost', move.get('energy_cost', 0))
@@ -1420,7 +1463,7 @@ async def _handle_bot_battle_move(update, context, player, battle, move_input: s
         return
     if move.get('domain_locked'):
         await update.effective_message.reply_text(
-            f"❌ Domain Expansion unlocks at level {move.get('domain_unlock_level', DOMAIN_MIN_LEVEL)}.")
+            f"❌ {move.get('domain_lock_reason', f'Domain Expansion unlocks at level {DOMAIN_MIN_LEVEL}.')}")
         return
 
     ce_cost = move.get('ce_cost', move.get('energy_cost', 0))
@@ -1588,7 +1631,7 @@ async def _handle_pvp_move(update, context, player, battle, move_input: str):
         return
     if move.get('domain_locked'):
         await update.effective_message.reply_text(
-            f"❌ Domain Expansion unlocks at level {move.get('domain_unlock_level', DOMAIN_MIN_LEVEL)}.")
+            f"❌ {move.get('domain_lock_reason', f'Domain Expansion unlocks at level {DOMAIN_MIN_LEVEL}.')}")
         return
     if move.get('ultimate_domain'):
         hp_key = 'player1_hp' if is_p1 else 'player2_hp'
@@ -2018,7 +2061,7 @@ async def pvp_bot_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     }
     player_char = db.get_character(player['character_id'])
     bot_char = context.user_data['bot_battle']['bot_char']
-    char_attacks = player_char.get('attacks', []) if player_char else []
+    char_attacks = _non_domain_attacks(player_char)
     atk_hint = "\n".join(f"  /a {a['num']} — {a['name']}" for a in char_attacks)
 
     text = (
@@ -2444,6 +2487,11 @@ async def learn_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         hidden = next((t for t in db.get_all_techniques()
                        if t.get('id', 0) >= 21 and t['name'].lower() == skill_name.lower()), None)
         if hidden:
+            if _is_domain_move_name(hidden['name']):
+                await update.effective_message.reply_text(
+                    "❌ Domain Expansion is not a learnable technique. Use `/domain` after reaching Level 90 and 500 wins.",
+                    parse_mode='Markdown')
+                return
             if hidden.get('character_id') != player.get('character_id'):
                 await update.effective_message.reply_text(
                     "🔒 This hidden technique belongs to a different character.")
@@ -2455,7 +2503,7 @@ async def learn_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     f"You are Level {player.get('level', 1)}.", parse_mode='Markdown')
                 return
             char = db.get_character(player.get('character_id')) if player.get('character_id') else None
-            if len(char.get('attacks', []) if char else []) + len(player.get('techniques') or []) >= _available_move_slots(player.get('level', 1)):
+            if len(_non_domain_attacks(char)) + len(player.get('techniques') or []) >= _available_move_slots(player.get('level', 1)):
                 await update.effective_message.reply_text("🔒 Your battle move slots are full.")
                 return
             db.learn_technique(user.id, hidden['name'])
@@ -2496,6 +2544,12 @@ async def learn_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     except Exception:
         tech_name = skill_name
 
+    if _is_domain_move_name(tech_name):
+        await update.effective_message.reply_text(
+            "❌ Domain Expansion is not a learnable technique. Use `/domain` after reaching Level 90 and 500 wins.",
+            parse_mode='Markdown')
+        return
+
     if tech_name in player['techniques']:
         await update.effective_message.reply_text(
             f"❌ Already learned **{tech_name}**! It's already in your battle arsenal.",
@@ -2506,7 +2560,7 @@ async def learn_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     # Enforce 7-move cap (character attacks + learned techniques)
     MAX_MOVES = _available_move_slots(player.get('level', 1))
     char = db.get_character(player['character_id']) if player.get('character_id') else None
-    char_attacks = char.get('attacks', []) if char else []
+    char_attacks = _non_domain_attacks(char)
     current_techs = player.get('techniques') or []
     total_moves = len(char_attacks) + len(current_techs)
     if total_moves >= MAX_MOVES:
@@ -2653,9 +2707,10 @@ async def use_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def _use_domain_blueprint(update, player, user_id, domain_name):
-    if int(player.get('level', 1)) < DOMAIN_MIN_LEVEL:
+    eligible, gate_error = _domain_gate(player)
+    if not eligible:
         await update.effective_message.reply_text(
-            f"❌ Domain Expansion is unavailable before level {DOMAIN_MIN_LEVEL}.")
+            f"❌ {gate_error}")
         return
     items = db.get_inventory(user_id)
     blueprint = next((i for i in items if i['name'].lower() == 'domain expansion blueprint'), None)
@@ -2800,6 +2855,10 @@ async def use_equip_domain_command(update: Update, context: ContextTypes.DEFAULT
     player = db.get_player(user.id)
     if not player:
         await update.effective_message.reply_text("❌ Use /start first!")
+        return
+    eligible, gate_error = _domain_gate(player)
+    if not eligible:
+        await update.effective_message.reply_text(f"❌ {gate_error}")
         return
 
     domain = db.get_user_domain(user.id)
@@ -3883,7 +3942,7 @@ async def select_character(update: Update, context: ContextTypes.DEFAULT_TYPE, c
         return
     await query.answer("Equipped" if result.get("owned") else "Purchased permanently")
 
-    attacks = character.get('attacks', [])
+    attacks = _non_domain_attacks(character)
     atk_list = "\n".join(f"  {a['num']}. {a['name']}" for a in attacks)
 
     caption = (

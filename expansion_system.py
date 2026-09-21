@@ -274,18 +274,15 @@ class ExpansionSystem:
         player = self.db.get_player(user_id) if self.db else None
         if player and int(player.get("level", 1)) < 90:
             return False, "Domain Expansion is restricted to level 90 and above."
+        wins = int(player.get("wins", 0)) if player else 0
+        if wins < 500:
+            return False, f"Domain Expansion requires Refinement 1 — you need {500 - wins} more wins."
         p = self._ensure(user_id)
-        if not p.get("innate_technique"):
-            return False, "You must awaken an innate technique first."
         if self.db and self.db.get_user_domain(user_id):
             return False, "Your Domain is already unlocked."
-        wins = int(player.get("wins", 0)) if player else 0
-        remaining = max(0, 500 - wins)
-        if remaining > 0:
-            return False, f"Your Domain has not reached Refinement 1 yet. You need {remaining} more wins (500 total)."
-        self.db.add_win(user_id, domain_name=f"{p['innate_technique']} Domain",
-                        domain_power=100 + p["technique_mastery"], domain_eligible=True)
-        return True, f"Domain '{p['innate_technique']} Domain' unlocked at Refinement 1!"
+        domain_name = f"{p['innate_technique']} Domain" if p.get('innate_technique') else "Domain Expansion"
+        self.db.create_domain(user_id, domain_name, 100 + int(p.get("technique_mastery", 0)))
+        return True, f"Domain '{domain_name}' unlocked at Refinement 1!"
 
     def record_battle_win(self, user_id):
         """Record a win and automatically apply Domain progression."""
@@ -313,6 +310,8 @@ class ExpansionSystem:
             player = self.db.get_player(participant) if self.db else None
             if player and int(player.get("level", 1)) < 90:
                 return {"winner": None, "score": "Domain clash requires level 90+"}
+            if player and int(player.get("wins", 0)) < 500:
+                return {"winner": None, "score": "Domain clash requires Refinement 1 (500 wins)"}
         p = self._ensure(user_id)
         o = self._ensure(opponent_id)
         p_dom = p.get("domain") or {}
@@ -330,6 +329,8 @@ class ExpansionSystem:
         player = self.db.get_player(user_id) if self.db else None
         if player and int(player.get("level", 1)) < 90:
             return False, "Domain Expansion is restricted to level 90 and above."
+        if player and int(player.get("wins", 0)) < 500:
+            return False, f"Domain Expansion requires Refinement 1 — you need {500 - int(player.get('wins', 0))} more wins."
         p = self._ensure(user_id)
         dom = p.get("domain")
         if not dom or not dom.get("equipped"):
