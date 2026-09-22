@@ -41,6 +41,7 @@ class Database:
     def __init__(self):
         self._init_db()
         self.seed_data()
+        self._migrate_character_attack_balance()
 
     @contextmanager
     def _conn(self):
@@ -391,7 +392,8 @@ class Database:
              'Dismantle / Cleave', 155, 125, 135, 210, 210, 10000000,
              json.dumps([
                  {"num": 1, "name": "Dismantle", "ce_cost": 20, "dmg_mult": 10.0,
-                  "description": "Omnidirectional slashing — 2.5x damage", "effect": "Cuts through any defense"},
+                  "damage_min": 700, "damage_max": 1200,
+                  "description": "Omnidirectional slashing — 700–1200 damage", "effect": "Cuts through any defense"},
                  {"num": 2, "name": "Cleave", "ce_cost": 25, "dmg_mult": 2.8,
                   "description": "Scales to target's durability — 2.8x damage", "effect": "Bonus damage against high-defense targets"},
                  {"num": 3, "name": "Domain Expansion: Malevolent Shrine", "ce_cost": 40, "dmg_mult": 3.5,
@@ -588,8 +590,9 @@ class Database:
              "King of Curses reborn!",
              'Heian Era Techniques', 160, 130, 140, 220, 220, 12000000,
              json.dumps([
-                 {"num": 1, "name": "Malevolent Shrine Slash", "ce_cost": 30, "dmg_mult": 3.0,
-                  "description": "Ancient Sukuna slash — 3.0x damage", "effect": "Destroys terrain, no defense possible"},
+                 {"num": 1, "name": "Dismantle", "ce_cost": 30, "dmg_mult": 8.0,
+                  "damage_min": 700, "damage_max": 1400,
+                  "description": "Ancient Sukuna slash — 700–1400 damage", "effect": "Destroys terrain, no defense possible"},
                  {"num": 2, "name": "Fire Arrow", "ce_cost": 35, "dmg_mult": 8.0,
                   "description": "Heian-era fire technique — 3.2x damage", "effect": "Burn: 25 damage next 2 turns"},
                  {"num": 3, "name": "World Cutting Slash", "ce_cost": 50, "dmg_mult": 8.0,
@@ -695,6 +698,37 @@ class Database:
                 "INSERT INTO shop_items (id,name,description,price,type,effect,image_url,use_description) VALUES (%s,%s,%s,%s,%s,%s,%s,%s) ON CONFLICT DO NOTHING",
                 shop_items
             )
+
+    def _migrate_character_attack_balance(self):
+        """Keep existing character rows aligned with the live move rebalance."""
+        updates = {
+            'Ryomen Sukuna': {
+                'name': 'Dismantle', 'dmg_mult': 10.0,
+                'damage_min': 700, 'damage_max': 1200,
+                'description': 'King of Curses slash — 700–1200 damage'
+            },
+            "Sukuna's Vessel (Ancient)": {
+                'name': 'Dismantle', 'dmg_mult': 8.0,
+                'damage_min': 700, 'damage_max': 1400,
+                'description': 'Ancient Sukuna slash — 700–1400 damage'
+            },
+        }
+        with self._conn() as conn:
+            for character_name, patch in updates.items():
+                row = conn.execute(
+                    "SELECT id, attacks FROM characters WHERE name=%s FOR UPDATE",
+                    (character_name,)
+                ).fetchone()
+                if not row:
+                    continue
+                attacks = json.loads(row['attacks']) if row.get('attacks') else []
+                if not attacks:
+                    continue
+                attacks[0].update(patch)
+                conn.execute(
+                    "UPDATE characters SET attacks=%s WHERE id=%s",
+                    (json.dumps(attacks), row['id'])
+                )
 
     # ───────────────────────────────────────────────
     # PLAYER METHODS
