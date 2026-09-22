@@ -1551,21 +1551,62 @@ async def _handle_bot_battle_move(update, context, player, battle, move_input: s
     if battle['bot_hp'] <= 0:
         reward = max(2000, int(4000 * (player['level'] / 10)))
         xp_gain = int(reward * 0.5)
-        db.add_yen(user.id, reward)
-        db.add_xp(user.id, xp_gain)
-        expansion.record_battle_win(user.id)
-        db.update_mission_progress(user.id, 'pvp_wins')
+        battle['bot_reward_yen'] = battle.get('bot_reward_yen', 0) + reward
+        battle['bot_reward_xp'] = battle.get('bot_reward_xp', 0) + xp_gain
+        battle['bot_defeats'] = battle.get('bot_defeats', 0) + 1
+        if battle['bot_wave'] < battle['bot_waves']:
+            # A new round restores the player completely; rewards remain pending
+            # until every requested bot has been defeated.
+            next_wave = battle['bot_wave'] + 1
+            db.update_hp(user.id, player['max_hp'])
+            if player['cursed_energy'] < player['max_cursed_energy']:
+                db.update_cursed_energy(user.id, player['max_cursed_energy'] - player['cursed_energy'])
+            player['hp'] = player['max_hp']
+            player['cursed_energy'] = player['max_cursed_energy']
+            next_bot = _build_bot_opponent(player, next_wave)
+            battle.update({
+                'bot_player': next_bot,
+                'bot_char': db.get_character(next_bot['character_id']),
+                'bot_wave': next_wave,
+                'turn': 1,
+                'player_hp': player['max_hp'],
+                'bot_hp': next_bot['max_hp'],
+                'initiative': 'bot' if next_bot['speed'] > player['speed'] else 'player',
+                'started_at': time.time(),
+            })
+            await update.effective_message.reply_text(
+                f"🎉 **BOT {battle['bot_wave'] - 1} DEFEATED!**\n\n"
+                f"{action_text}\n"
+                f"❤️ HP and ⚡ CE fully restored.\n"
+                f"⚔️ **Bot {next_wave}/{battle['bot_waves']} enters — 1.2x stronger!**\n"
+                f"💰 Pending reward: ¥{format_yen(battle['bot_reward_yen'])}\n"
+                f"⭐ Pending XP: +{battle['bot_reward_xp']}\n\n"
+                f"Use `/a <move or number>` to continue.",
+                parse_mode='Markdown'
+            )
+            return
+
+        # Only a completed 1vN run is paid out. Losing or fleeing earlier pays zero.
+        db.add_yen(user.id, battle['bot_reward_yen'])
+        db.add_xp(user.id, battle['bot_reward_xp'])
+        for _ in range(battle['bot_defeats']):
+            expansion.record_battle_win(user.id)
+        db.update_mission_progress(user.id, 'pvp_wins', battle['bot_defeats'])
         context.user_data.pop('bot_battle', None)
         updated = db.get_player(user.id)
         level_up = f"\n🆙 **LEVEL UP! Now Level {updated['level']}!**" if updated['level'] > player['level'] else ""
         await update.effective_message.reply_text(
-            f"🎉 **VICTORY AGAINST THE BOT!**\n\n"
+            f"🎉 **1v{battle['bot_waves']} BOT RUN COMPLETE!**\n\n"
             f"{action_text}\n"
-            f"🤖 Bot defeated!\n\n"
-            f"💰 Reward: ¥{format_yen(reward)}\n"
-            f"⭐ XP: +{xp_gain}{level_up}",
+            f"🤖 All {battle['bot_waves']} bots defeated!\n\n"
+            f"💰 Total reward: ¥{format_yen(battle['bot_reward_yen'])}\n"
+            f"⭐ Total XP: +{battle['bot_reward_xp']}{level_up}\n"
+            f"❤️ HP and ⚡ CE restored for the next fight.",
             parse_mode='Markdown'
         )
+        db.update_hp(user.id, updated['max_hp'])
+        if updated['cursed_energy'] < updated['max_cursed_energy']:
+            db.update_cursed_energy(user.id, updated['max_cursed_energy'] - updated['cursed_energy'])
         return
 
     # Bot attacks back
@@ -2008,6 +2049,39 @@ async def ch_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.effective_message.reply_text(text, reply_markup=keyboard, parse_mode='Markdown')
 
 
+def _bot_wave_count(args) -> int:
+    """Parse /ch bot [1vN], capped at ten opponents."""
+    if not args:
+        return 1
+    token = str(args[0]).lower().strip()
+    if token.startswith('1v') and token[2:].isdigit():
+        return max(1, min(10, int(token[2:])))
+    return 1
+
+
+def _build_bot_opponent(player: dict, wave: int) -> dict:
+    """Build wave N; each successive bot is 1.2x stronger than the prior one."""
+    scale = 1.2 ** max(0, wave - 1)
+    bot_max_hp = max(1, int(min(player['max_hp'], player['max_hp'] * .80) * scale))
+    return {
+        'user_id': -wave,
+        'display_name': f'🤖 Bot Opponent {wave}',
+        'username': f'bot_{wave}',
+        'character_id': 1,
+        'level': player['level'],
+        'rank': player['rank'],
+        'hp': bot_max_hp,
+        'max_hp': bot_max_hp,
+        'cursed_energy': max(1, int(player['max_cursed_energy'] * BOT_CE_MULTIPLIER * scale)),
+        'max_cursed_energy': max(1, int(player['max_cursed_energy'] * BOT_CE_MULTIPLIER * scale)),
+        'attack': max(1, int(player['attack'] * BOT_ATTACK_MULTIPLIER * scale)),
+        'defense': max(0, int(player['defense'] * BOT_DEFENSE_MULTIPLIER * scale)),
+        'speed': max(1, int(player['speed'] * BOT_SPEED_MULTIPLIER * scale)),
+        'wins': 50, 'losses': 10, 'win_rate': 83.3,
+        'techniques': [],
+    }
+
+
 async def pvp_bot_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     """Fight the bot AI — works in private AND group chats."""
     user = update.effective_user
@@ -2024,25 +2098,8 @@ async def pvp_bot_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.effective_message.reply_text("❌ Finish your PvE battle first! Use /flee to escape.")
         return
 
-    # Bot is NEVER stronger than the player
-    bot_max_hp = min(player['max_hp'], max(1, int(player['max_hp'] * .80)))
-    bot_player = {
-        'user_id': 0,
-        'display_name': '🤖 Bot Opponent',
-        'username': 'bot',
-        'character_id': 1,
-        'level': player['level'],
-        'rank': player['rank'],
-        'hp': bot_max_hp,
-        'max_hp': bot_max_hp,
-        'cursed_energy': max(1, int(player['max_cursed_energy'] * BOT_CE_MULTIPLIER)),
-        'max_cursed_energy': max(1, int(player['max_cursed_energy'] * BOT_CE_MULTIPLIER)),
-        'attack': max(1, int(player['attack'] * BOT_ATTACK_MULTIPLIER)),
-        'defense': max(0, int(player['defense'] * BOT_DEFENSE_MULTIPLIER)),
-        'speed': max(1, int(player['speed'] * BOT_SPEED_MULTIPLIER)),
-        'wins': 50, 'losses': 10, 'win_rate': 83.3,
-        'techniques': [],
-    }
+    wave_count = _bot_wave_count(context.args[1:])
+    bot_player = _build_bot_opponent(player, 1)
 
     # Legacy assertion token: bot_starts = random.choice([True, False])
     # Initiative itself is now deterministic and speed-based.
@@ -2063,6 +2120,11 @@ async def pvp_bot_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         opening_text = "\n⚡ Initiative: **You**\nYou have the opening move.\n"
     context.user_data['bot_battle'] = {
         'bot_player': bot_player,
+        'bot_waves': wave_count,
+        'bot_wave': 1,
+        'bot_reward_yen': 0,
+        'bot_reward_xp': 0,
+        'bot_defeats': 0,
         'bot_char': db.get_character(bot_player['character_id']),
         'turn': 1,
         'player_hp': opening_player_hp,
@@ -2078,7 +2140,7 @@ async def pvp_bot_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     atk_hint = "\n".join(f"  /a {a['num']} — {a['name']}" for a in char_attacks)
 
     text = (
-        f"⚔️ **BOT BATTLE!**\n\n"
+        f"⚔️ **BOT BATTLE — 1v{wave_count}!**\n\n"
         f"👤 {player['display_name']} ({player_char['name'] if player_char else 'Unknown'})\n"
         f"  ❤️ {opening_player_hp}/{player['max_hp']} | ⚡ {player['cursed_energy']}/{player['max_cursed_energy']}\n"
         f"  ⚔️ ATK {player['attack']} | 🛡️ DEF {player['defense']} | 💨 SPD {player['speed']}\n\n"
