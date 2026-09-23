@@ -43,6 +43,7 @@ class Database:
         self.seed_data()
         self._migrate_character_attack_balance()
         self._migrate_battle_balance_and_new_content()
+        self._migrate_level_stat_caps()
 
     @contextmanager
     def _conn(self):
@@ -790,6 +791,11 @@ class Database:
                 )
                 FROM characters c WHERE p.character_id=c.id""")
 
+    def _migrate_level_stat_caps(self):
+        """Clamp legacy/imported stats to the equipped character's level curve."""
+        for player in self.get_all_players():
+            self.recalc_player(player['user_id'])
+
     # ───────────────────────────────────────────────
     # PLAYER METHODS
     # ───────────────────────────────────────────────
@@ -1125,6 +1131,27 @@ class Database:
             conn.execute("UPDATE players SET cursed_energy=%s WHERE user_id=%s", (new_ce, user_id))
         return new_ce
 
+    def _level_stat_limits(self, player: dict) -> Dict[str, int]:
+        """Return the maximum combat stats allowed by the equipped character and level."""
+        char = self.get_character(player['character_id']) if player.get('character_id') else None
+        if char:
+            base = {
+                'attack': int(char['attack']), 'defense': int(char['defense']),
+                'speed': int(char['speed']), 'max_hp': int(char['max_hp']),
+                'max_cursed_energy': int(char['max_ce']),
+            }
+        else:
+            base = {'attack': 10, 'defense': 5, 'speed': 10, 'max_hp': 100,
+                    'max_cursed_energy': 50}
+        steps = max(0, int(player.get('level', 1)) - 1) + int(player.get('post_cap_steps') or 0)
+        return {
+            'attack': base['attack'] + steps * LEVEL_GAIN_ATK,
+            'defense': base['defense'] + steps * LEVEL_GAIN_DEF,
+            'speed': base['speed'] + steps * LEVEL_GAIN_SPD,
+            'max_hp': base['max_hp'] + steps * LEVEL_GAIN_HP,
+            'max_cursed_energy': base['max_cursed_energy'] + steps * LEVEL_GAIN_CE,
+        }
+
     def update_hp(self, user_id: int, hp: int):
         with self._conn() as conn:
             conn.execute("UPDATE players SET hp=%s WHERE user_id=%s", (hp, user_id))
@@ -1133,6 +1160,20 @@ class Database:
         allowed = {'attack', 'defense', 'speed', 'hp', 'max_hp', 'cursed_energy', 'max_cursed_energy'}
         if stat not in allowed:
             return
+        player = self.get_player(user_id)
+        if not player:
+            return
+        limits = self._level_stat_limits(player)
+        if stat in limits:
+            value = min(int(value), limits[stat])
+        if stat == 'hp':
+            value = max(0, min(int(value), min(int(player['max_hp']), limits['max_hp'])))
+        elif stat == 'cursed_energy':
+            value = max(0, min(int(value), min(int(player['max_cursed_energy']), limits['max_cursed_energy'])))
+        elif stat == 'max_hp':
+            value = max(1, int(value))
+        elif stat == 'max_cursed_energy':
+            value = max(1, int(value))
         with self._conn() as conn:
             conn.execute(f"UPDATE players SET {stat}=%s WHERE user_id=%s", (value, user_id))
 
@@ -1340,21 +1381,12 @@ class Database:
         else:
             char = None
 
-        if char:
-            base_atk = char['attack']
-            base_def = char['defense']
-            base_spd = char['speed']
-            base_hp = char['max_hp']
-            base_ce = char['max_ce']
-        else:
-            base_atk, base_def, base_spd, base_hp, base_ce = 10, 5, 10, 100, 50
-
-        levels = max(0, player['level'] - 1) + int(player.get('post_cap_steps') or 0)
-        atk = base_atk + levels * LEVEL_GAIN_ATK
-        def_ = base_def + levels * LEVEL_GAIN_DEF
-        spd = base_spd + levels * LEVEL_GAIN_SPD
-        max_hp = base_hp + levels * LEVEL_GAIN_HP
-        max_ce = base_ce + levels * LEVEL_GAIN_CE
+        limits = self._level_stat_limits(player)
+        atk = limits['attack']
+        def_ = limits['defense']
+        spd = limits['speed']
+        max_hp = limits['max_hp']
+        max_ce = limits['max_cursed_energy']
 
         hp_ratio = player['hp'] / max(1, player['max_hp'])
         ce_ratio = player['cursed_energy'] / max(1, player['max_cursed_energy'])
