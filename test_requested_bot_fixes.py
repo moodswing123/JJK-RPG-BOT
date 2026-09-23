@@ -18,6 +18,8 @@ assert "'reward': 20000" in ENGINE
 assert EXPANSION.index('if any(g.get("gear_name"') < EXPANSION.index('self.db.deduct_yen(user_id, price)')
 assert "opening_player_hp}/{player['max_hp']}" in BOT
 assert 'ORDER BY type,price,id' in DB
-assert 'challenge_gif = image_gen.generate_battle_gif' in BOT
-assert 'intro_gif = image_gen.generate_battle_gif' in BOT
+assert 'generate_battle_gif' not in BOT
+assert 'reply_animation' not in BOT
+assert 'reply_video' not in BOT
+assert 'BATTLE_GIF_URLS' not in BOT
 print('requested bot-fix assertions passed')

@@ -117,19 +117,6 @@ CHARACTER_IMAGE_URLS = {
     25: os.getenv('CHARACTER_IMAGE_URL_ESCANOR', '').strip(),
 }
 
-# Optional public media URLs for signature Gojo/Sukuna moves.
-# Configured files are always sent to Telegram as videos.
-BATTLE_GIF_URLS = {
-    'gojo_hollow_purple': os.getenv('BATTLE_GIF_URL_GOJO_HOLLOW_PURPLE', '').strip(),
-    'gojo_domain': os.getenv('BATTLE_GIF_URL_GOJO_DOMAIN', '').strip(),
-    'gojo_limitless_blue': os.getenv('BATTLE_GIF_URL_GOJO_LIMITLESS_BLUE', '').strip(),
-    'sukuna_dismantle': os.getenv('BATTLE_GIF_URL_SUKUNA_DISMANTLE', '').strip(),
-    'sukuna_cleave': os.getenv('BATTLE_GIF_URL_SUKUNA_CLEAVE', '').strip(),
-    'sukuna_domain': os.getenv('BATTLE_GIF_URL_SUKUNA_DOMAIN', '').strip(),
-    'sukuna_fire_arrow': os.getenv('BATTLE_GIF_URL_SUKUNA_FIRE_ARROW', '').strip(),
-    'sukuna_world_cutting_slash': os.getenv('BATTLE_GIF_URL_SUKUNA_WORLD_CUTTING_SLASH', '').strip(),
-}
-
 # Optional public image URLs for the one-item-per-page gear catalog.
 GEAR_IMAGE_URLS = {
     'sacred_axe_rita': os.getenv('GEAR_IMAGE_URL_SACRED_AXE_RITA', '').strip(),

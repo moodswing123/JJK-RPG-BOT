@@ -15,7 +15,6 @@ import sys
 import time
 from datetime import datetime
 from typing import Optional
-from urllib.request import Request, urlopen
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup, InputMediaPhoto
 from telegram.ext import (
     Application, CommandHandler, MessageHandler,
@@ -27,7 +26,7 @@ from config import (BOT_TOKEN, OWNER_ID, ADMIN_IDS, MAX_LEVEL,
                     BOT_DAMAGE_MULTIPLIER, BOT_WIN_RATE, BOT_STRONG_MULTIPLIER,
                     ULTIMATE_DOMAIN_DAMAGE,
                     DOMAIN_MIN_LEVEL, GOJO_MOVE_MULTIPLIER, SUKUNA_MOVE_MULTIPLIER,
-                    CHARACTER_IMAGE_URLS, BATTLE_GIF_URLS, GEAR_IMAGE_URLS,
+                    CHARACTER_IMAGE_URLS, GEAR_IMAGE_URLS,
                     ULTIMATE_DOMAIN_COOLDOWN_SECONDS)
 from database import Database
 from game_engine import BattleResult, GameEngine
@@ -93,108 +92,10 @@ def _character_image_source(character: dict, player: dict = None, shop: bool = F
     return image_gen.generate_character_skin(character, player or {}, image_url=url)
 
 
-def _configured_battle_gif_url(character: dict | None, move_name: str) -> str | None:
-    """Return a configured signature GIF URL for a Gojo/Sukuna move."""
-    character_id = (character or {}).get('id')
-    name = str(move_name or '').lower()
-    key = None
-    if character_id == 4:
-        if 'hollow purple' in name:
-            key = 'gojo_hollow_purple'
-        elif 'domain' in name or 'unlimited void' in name:
-            key = 'gojo_domain'
-        elif 'limitless' in name or 'blue' in name:
-            key = 'gojo_limitless_blue'
-    elif character_id in (5, 23):
-        if 'world cutting' in name:
-            key = 'sukuna_world_cutting_slash'
-        elif 'dismantle' in name:
-            key = 'sukuna_dismantle'
-        elif 'cleave' in name:
-            key = 'sukuna_cleave'
-        elif 'fire arrow' in name:
-            key = 'sukuna_fire_arrow'
-        elif 'domain' in name or 'malevolent shrine' in name:
-            key = 'sukuna_domain'
-    url = BATTLE_GIF_URLS.get(key) if key else None
-    return url or None
-
-
-def _first_configured_character_media(character: dict | None) -> str | None:
-    attacks = _non_domain_attacks(character or {})
-    for attack in attacks:
-        url = _configured_battle_gif_url(character, attack.get('name', ''))
-        if url:
-            return url
-    return None
-
-
-def _download_battle_media(url: str) -> tuple[bytes, str] | None:
-    """Download a Catbox GIF or MP4 and identify the Telegram media type."""
-    if not url or not url.lower().startswith(('http://', 'https://')):
-        return None
-    try:
-        request = Request(url, headers={'User-Agent': 'JJK-RPG-BOT/1.0'})
-        with urlopen(request, timeout=8) as response:
-            data = response.read(50 * 1024 * 1024 + 1)
-        if not data or len(data) > 50 * 1024 * 1024:
-            logger.warning("Configured battle media is too large: %s", url)
-            return None
-        if data[:6] in (b'GIF87a', b'GIF89a'):
-            return data, 'gif'
-        if b'ftyp' in data[:32]:
-            return data, 'mp4'
-        logger.warning("Configured battle media is neither GIF nor MP4: %s", url)
-        return None
-    except Exception:
-        logger.warning("Configured battle media could not be downloaded: %s", url, exc_info=True)
-        return None
-
-
 def _gear_image_url(name: str) -> str | None:
     key = re.sub(r'[^a-z0-9]+', '_', str(name or '').lower()).strip('_')
     url = GEAR_IMAGE_URLS.get(key)
     return url or None
-
-
-def _media_upload(data: bytes, filename: str):
-    import io
-    stream = io.BytesIO(data)
-    stream.name = filename
-    return stream
-
-
-async def _reply_battle_media(message, data: bytes, media_type: str):
-    if media_type == 'mp4':
-        await message.reply_video(
-            video=_media_upload(data, 'battle.mp4'),
-            filename='battle.mp4', supports_streaming=True
-        )
-    else:
-        await message.reply_animation(
-            animation=_media_upload(data, 'battle.gif'), filename='battle.gif'
-        )
-
-
-async def _send_configured_battle_media(message, url: str | None) -> bool:
-    """Send configured Catbox media exclusively through Telegram's video API."""
-    if not url:
-        return False
-    downloaded_media = _download_battle_media(url)
-    if downloaded_media:
-        data, _media_type = downloaded_media
-        await message.reply_video(
-            video=_media_upload(data, 'battle.mp4'),
-            filename='battle.mp4', supports_streaming=True
-        )
-        return True
-
-    try:
-        await message.reply_video(video=url, filename='battle.mp4', supports_streaming=True)
-        return True
-    except Exception:
-        logger.exception("Direct battle media URL could not be sent: %s", url)
-        return False
 
 
 def _resolve_admin_player(update: Update, raw: str):
@@ -1535,29 +1436,6 @@ async def _handle_pve_move(update, context, player, battle, move_input: str):
     else:
         battle['spirit_hp'] -= damage
 
-    # Send battle GIF
-    try:
-        player_char = db.get_equipped_character(user.id)
-        gif_url = _configured_battle_gif_url(player_char, move['name'])
-        media_sent = await _send_configured_battle_media(update.effective_message, gif_url)
-        if not media_sent:
-            media_type = 'gif'
-            gif_bytes = image_gen.generate_battle_gif(
-                attacker_name=player.get('username') or player.get('name', 'You'),
-                attacker_char=player_char,
-                defender_name=spirit['name'],
-                defender_char=None,
-                move_name=move['name'],
-                attacker_hp=battle['player_hp'],
-                attacker_max_hp=player['max_hp'],
-                defender_hp=max(0, battle['spirit_hp']),
-                defender_max_hp=spirit['hp'],
-            )
-        if not media_sent and gif_bytes:
-            await _reply_battle_media(update.effective_message, gif_bytes, media_type)
-    except Exception:
-        logger.exception("Battle media could not be sent")
-
     # Spirit defeated
     if battle['spirit_hp'] <= 0:
         db.add_yen(user.id, spirit['reward'])
@@ -1692,30 +1570,6 @@ async def _handle_bot_battle_move(update, context, player, battle, move_input: s
         battle['bot_hp'] = 0
     else:
         battle['bot_hp'] -= damage
-
-    # Send battle GIF
-    try:
-        player_char = db.get_equipped_character(user.id)
-        bot_char = db.get_equipped_character(bot_player.get('user_id', 0))
-        gif_url = _configured_battle_gif_url(player_char, move['name'])
-        media_sent = await _send_configured_battle_media(update.effective_message, gif_url)
-        if not media_sent:
-            gif_bytes = image_gen.generate_battle_gif(
-                attacker_name=player.get('username') or player.get('name', 'You'),
-                attacker_char=player_char,
-                defender_name=bot_player.get('username') or bot_player.get('name', 'Bot'),
-                defender_char=bot_char,
-                move_name=move['name'],
-                attacker_hp=battle['player_hp'],
-                attacker_max_hp=player['max_hp'],
-                defender_hp=max(0, battle['bot_hp']),
-                defender_max_hp=bot_player['hp'],
-            )
-            media_type = 'gif'
-        if not media_sent and gif_bytes:
-            await _reply_battle_media(update.effective_message, gif_bytes, media_type)
-    except Exception:
-        logger.exception("Battle media could not be sent")
 
     if battle['bot_hp'] <= 0:
         reward = max(2000, int(4000 * (player['level'] / 10)))
@@ -1966,15 +1820,6 @@ async def _resolve_pvp_round(update, context, battle, p1, p2, p1_tag, p2_tag):
         f"❤️ {p2_tag}: {p2_hp}/{battle['player2_max_hp']} [{_energy_bar(p2_hp, battle['player2_max_hp'])}]\n"
         f"━━━━━━━━━━━━━━━━━━━━━"
     )
-    # Signature animations are optional and only configured for Gojo/Sukuna.
-    for attacker, move_name in ((p1, p1_move), (p2, p2_move)):
-        gif_url = _configured_battle_gif_url(
-            db.get_character(attacker.get('character_id')), move_name
-        )
-        try:
-            await _send_configured_battle_media(update.effective_message, gif_url)
-        except Exception:
-            logger.exception("Could not send configured signature battle media")
     await update.effective_message.reply_text(result_text, parse_mode='Markdown')
 
     p1_dead = p1_hp <= 0
@@ -2192,35 +2037,6 @@ async def ch_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.effective_message.reply_photo(
             photo=battle_image, caption=_safe_telegram_caption(text), reply_markup=keyboard, parse_mode='Markdown'
         )
-        intro_media_sent = False
-        for intro_char in (challenger_char, opponent_char):
-            intro_url = _first_configured_character_media(intro_char)
-            if intro_url:
-                intro_media_sent = await _send_configured_battle_media(
-                    update.effective_message, intro_url
-                )
-                if intro_media_sent:
-                    break
-        try:
-            if intro_media_sent:
-                challenge_gif = None
-            else:
-                challenge_gif = image_gen.generate_battle_gif(
-                    attacker_name=challenger.get('display_name') or 'Challenger',
-                    attacker_char=challenger_char,
-                    defender_name=opponent.get('display_name') or 'Opponent',
-                    defender_char=opponent_char,
-                    move_name='Cursed Energy Clash',
-                    attacker_hp=challenger['hp'],
-                    attacker_max_hp=challenger['max_hp'],
-                    defender_hp=opponent['hp'],
-                    defender_max_hp=opponent['max_hp'],
-                )
-            if challenge_gif:
-                import io
-                await update.effective_message.reply_animation(animation=io.BytesIO(challenge_gif), filename='pvp_challenge.gif')
-        except Exception:
-            logger.debug('Could not render challenge animation', exc_info=True)
     except Exception as e:
         logger.error(f"Battle image error: {e}")
         await update.effective_message.reply_text(text, reply_markup=keyboard, parse_mode='Markdown')
@@ -2342,30 +2158,6 @@ async def pvp_bot_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     try:
         img = image_gen.generate_pvp_battle_display(player, bot_player, player_char, bot_char, turn=1)
         await update.effective_message.reply_photo(photo=img, caption=_safe_telegram_caption(text), parse_mode='Markdown')
-        try:
-            intro_url = _first_configured_character_media(player_char)
-            intro_media_sent = await _send_configured_battle_media(
-                update.effective_message, intro_url
-            )
-            if intro_media_sent:
-                intro_gif = None
-            else:
-                intro_gif = image_gen.generate_battle_gif(
-                    attacker_name=player.get('display_name') or 'You',
-                    attacker_char=player_char,
-                    defender_name=bot_player.get('display_name') or 'Bot Opponent',
-                    defender_char=bot_char,
-                    move_name='Cursed Energy Clash',
-                    attacker_hp=context.user_data['bot_battle']['player_hp'],
-                    attacker_max_hp=player['max_hp'],
-                    defender_hp=bot_player['hp'],
-                    defender_max_hp=bot_player['max_hp'],
-                )
-            if intro_gif:
-                import io
-                await update.effective_message.reply_animation(animation=io.BytesIO(intro_gif), filename='bot_battle.gif')
-        except Exception:
-            logger.debug('Could not render bot battle animation', exc_info=True)
     except Exception as e:
         logger.error(f"Bot battle image error: {e}")
         await update.effective_message.reply_text(text, parse_mode='Markdown')
@@ -4384,10 +4176,6 @@ async def handle_pvp_accept(update: Update, context: ContextTypes.DEFAULT_TYPE,
             media=InputMediaPhoto(media=img, caption=_safe_telegram_caption(battle_text), parse_mode='Markdown'),
             reply_markup=None
         )
-        for intro_char in (c_char, o_char):
-            intro_url = _first_configured_character_media(intro_char)
-            if intro_url and await _send_configured_battle_media(query.message, intro_url):
-                break
     except Exception:
         try:
             await query.edit_message_caption(caption=_safe_telegram_caption(battle_text), parse_mode='Markdown', reply_markup=None)
