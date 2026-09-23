@@ -120,6 +120,15 @@ def _configured_battle_gif_url(character: dict | None, move_name: str) -> str | 
     return url or None
 
 
+def _first_configured_character_media(character: dict | None) -> str | None:
+    attacks = _non_domain_attacks(character or {})
+    for attack in attacks:
+        url = _configured_battle_gif_url(character, attack.get('name', ''))
+        if url:
+            return url
+    return None
+
+
 def _download_battle_media(url: str) -> tuple[bytes, str] | None:
     """Download a Catbox GIF or MP4 and identify the Telegram media type."""
     if not url or not url.lower().startswith(('http://', 'https://')):
@@ -2185,18 +2194,30 @@ async def ch_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.effective_message.reply_photo(
             photo=battle_image, caption=_safe_telegram_caption(text), reply_markup=keyboard, parse_mode='Markdown'
         )
+        intro_media_sent = False
+        for intro_char in (challenger_char, opponent_char):
+            intro_url = _first_configured_character_media(intro_char)
+            if intro_url:
+                intro_media_sent = await _send_configured_battle_media(
+                    update.effective_message, intro_url
+                )
+                if intro_media_sent:
+                    break
         try:
-            challenge_gif = image_gen.generate_battle_gif(
-                attacker_name=challenger.get('display_name') or 'Challenger',
-                attacker_char=challenger_char,
-                defender_name=opponent.get('display_name') or 'Opponent',
-                defender_char=opponent_char,
-                move_name='Cursed Energy Clash',
-                attacker_hp=challenger['hp'],
-                attacker_max_hp=challenger['max_hp'],
-                defender_hp=opponent['hp'],
-                defender_max_hp=opponent['max_hp'],
-            )
+            if intro_media_sent:
+                challenge_gif = None
+            else:
+                challenge_gif = image_gen.generate_battle_gif(
+                    attacker_name=challenger.get('display_name') or 'Challenger',
+                    attacker_char=challenger_char,
+                    defender_name=opponent.get('display_name') or 'Opponent',
+                    defender_char=opponent_char,
+                    move_name='Cursed Energy Clash',
+                    attacker_hp=challenger['hp'],
+                    attacker_max_hp=challenger['max_hp'],
+                    defender_hp=opponent['hp'],
+                    defender_max_hp=opponent['max_hp'],
+                )
             if challenge_gif:
                 import io
                 await update.effective_message.reply_animation(animation=io.BytesIO(challenge_gif), filename='pvp_challenge.gif')
@@ -2324,17 +2345,24 @@ async def pvp_bot_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         img = image_gen.generate_pvp_battle_display(player, bot_player, player_char, bot_char, turn=1)
         await update.effective_message.reply_photo(photo=img, caption=_safe_telegram_caption(text), parse_mode='Markdown')
         try:
-            intro_gif = image_gen.generate_battle_gif(
-                attacker_name=player.get('display_name') or 'You',
-                attacker_char=player_char,
-                defender_name=bot_player.get('display_name') or 'Bot Opponent',
-                defender_char=bot_char,
-                move_name='Cursed Energy Clash',
-                attacker_hp=context.user_data['bot_battle']['player_hp'],
-                attacker_max_hp=player['max_hp'],
-                defender_hp=bot_player['hp'],
-                defender_max_hp=bot_player['max_hp'],
+            intro_url = _first_configured_character_media(player_char)
+            intro_media_sent = await _send_configured_battle_media(
+                update.effective_message, intro_url
             )
+            if intro_media_sent:
+                intro_gif = None
+            else:
+                intro_gif = image_gen.generate_battle_gif(
+                    attacker_name=player.get('display_name') or 'You',
+                    attacker_char=player_char,
+                    defender_name=bot_player.get('display_name') or 'Bot Opponent',
+                    defender_char=bot_char,
+                    move_name='Cursed Energy Clash',
+                    attacker_hp=context.user_data['bot_battle']['player_hp'],
+                    attacker_max_hp=player['max_hp'],
+                    defender_hp=bot_player['hp'],
+                    defender_max_hp=bot_player['max_hp'],
+                )
             if intro_gif:
                 import io
                 await update.effective_message.reply_animation(animation=io.BytesIO(intro_gif), filename='bot_battle.gif')
@@ -4358,6 +4386,10 @@ async def handle_pvp_accept(update: Update, context: ContextTypes.DEFAULT_TYPE,
             media=InputMediaPhoto(media=img, caption=_safe_telegram_caption(battle_text), parse_mode='Markdown'),
             reply_markup=None
         )
+        for intro_char in (c_char, o_char):
+            intro_url = _first_configured_character_media(intro_char)
+            if intro_url and await _send_configured_battle_media(query.message, intro_url):
+                break
     except Exception:
         try:
             await query.edit_message_caption(caption=_safe_telegram_caption(battle_text), parse_mode='Markdown', reply_markup=None)
