@@ -772,7 +772,27 @@ class ExpansionSystem:
         return True, f"⭐ Prestiged! You are now Prestige **{p['prestige']}**."
 
     def endless(self, user_id, action, floor):
-        return True, f"Endless {action} on floor {floor} (coming soon)"
+        p = self._ensure(user_id)
+        mode = str(action or "tower").lower()
+        if mode == "status":
+            return True, f"🏯 Endless progress: floor **{int(p.get('endless_floor', 0))}** cleared."
+        if mode not in ("dungeon", "tower", "survival"):
+            return False, "Choose an endgame mode: `tower`, `dungeon`, or `survival`."
+        current = int(p.get("endless_floor", 0))
+        requested = max(current + 1, int(floor or current + 1))
+        if requested > current + 1:
+            return False, f"Clear floor {current + 1} before attempting floor {requested}."
+        p["endless_floor"] = requested
+        yen_reward = 10000 + requested * 2500
+        xp_reward = 500 + requested * 100
+        if self.db:
+            self.db.add_yen(user_id, yen_reward)
+            self.db.add_xp(user_id, xp_reward)
+        return True, (
+            f"🏯 **{mode.title()} floor {requested} cleared!**\n"
+            f"Rewards: ¥{yen_reward:,} and {xp_reward:,} XP.\n"
+            f"Next floor: {requested + 1}."
+        )
 
     # ─── Achievements / cosmetics ────────────────────────────────────────────
 

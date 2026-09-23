@@ -42,6 +42,7 @@ class Database:
         self._init_db()
         self.seed_data()
         self._migrate_character_attack_balance()
+        self._migrate_battle_balance_and_new_content()
 
     @contextmanager
     def _conn(self):
@@ -330,6 +331,7 @@ class Database:
                            use_description='Use /use Health Potion to fully restore your HP.'
                            WHERE id=5""",
                          (json.dumps({'full_restore_hp': 1}),))
+
 
     # ───────────────────────────────────────────────
     # SEED DATA
@@ -729,6 +731,52 @@ class Database:
                     "UPDATE characters SET attacks=%s WHERE id=%s",
                     (json.dumps(attacks), row['id'])
                 )
+
+    def _migrate_battle_balance_and_new_content(self):
+        """Apply long-battle durability and add the requested content.
+
+        The migration is idempotent so existing deployments receive the same
+        roster, prices, shop item, and HP balance as fresh deployments.
+        """
+        escanor_attacks = json.dumps([
+            {"num": 1, "name": "Divine Sword Escanor", "ce_cost": 40, "dmg_mult": 12.0,
+             "description": "A devastating swing of Escanor's overwhelming power — 12.0x damage",
+             "effect": "Overwhelms defenses with immense solar force"},
+            {"num": 2, "name": "Cruel Sun", "ce_cost": 60, "dmg_mult": 18.0,
+             "description": "A miniature sun incinerates the battlefield — 18.0x damage",
+             "effect": "Burns through armor and cursed energy"},
+            {"num": 3, "name": "The One: Ultimate", "ce_cost": 100, "dmg_mult": 25.0,
+             "description": "Escanor at noon unleashes absolute power — 25.0x damage",
+             "effect": "An overpowered solar finisher that ignores most defenses"},
+        ])
+        with self._conn() as conn:
+            conn.execute("UPDATE characters SET cost=15000000 WHERE name IN ('Satoru Gojo', 'Ryomen Sukuna')")
+            conn.execute("UPDATE characters SET cost=30000000 WHERE name=%s", ("Sukuna's Vessel (Ancient)",))
+            conn.execute("""INSERT INTO characters
+                (id,name,grade,quote,technique,attack,defense,speed,max_hp,max_ce,cost,image_url,attacks)
+                VALUES (25,%s,%s,%s,%s,%s,%s,%s,%s,%s,%s,NULL,%s)
+                ON CONFLICT (id) DO UPDATE SET name=EXCLUDED.name, grade=EXCLUDED.grade,
+                quote=EXCLUDED.quote, technique=EXCLUDED.technique, attack=EXCLUDED.attack,
+                defense=EXCLUDED.defense, speed=EXCLUDED.speed, max_hp=EXCLUDED.max_hp,
+                max_ce=EXCLUDED.max_ce, cost=EXCLUDED.cost, attacks=EXCLUDED.attacks""",
+                ('Escanor', 'Special Grade', 'Who decided that?', 'Sunshine', 500, 400, 300,
+                 10000, 500, 100000000, escanor_attacks))
+            conn.execute("""INSERT INTO shop_items
+                (id,name,description,price,type,effect,image_url,use_description)
+                VALUES (18,%s,%s,%s,%s,%s,NULL,%s)
+                ON CONFLICT (id) DO UPDATE SET name=EXCLUDED.name, description=EXCLUDED.description,
+                price=EXCLUDED.price, type=EXCLUDED.type, effect=EXCLUDED.effect,
+                use_description=EXCLUDED.use_description""",
+                ('Sacred Axe Rita', "Escanor's legendary divine axe. +100 ATK, +50 DEF", 25000000,
+                 'weapon', json.dumps({'attack': 100, 'defense': 50}),
+                 'Equip to gain +100 ATK and +50 DEF. The sacred axe of Escanor.'))
+            # Character skills are intentionally unrestricted, so increase
+            # vitality instead of weakening the requested high-power moves.
+            conn.execute("UPDATE characters SET max_hp=GREATEST(max_hp, attack * 40)")
+            conn.execute("""UPDATE players p SET
+                max_hp=c.max_hp,
+                hp=LEAST(c.max_hp, GREATEST(1, ROUND(p.hp::numeric / NULLIF(p.max_hp, 0) * c.max_hp)::integer))
+                FROM characters c WHERE p.character_id=c.id""")
 
     # ───────────────────────────────────────────────
     # PLAYER METHODS

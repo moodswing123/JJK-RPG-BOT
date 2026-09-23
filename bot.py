@@ -23,9 +23,10 @@ from telegram.ext import (
 from config import (BOT_TOKEN, OWNER_ID, ADMIN_IDS, MAX_LEVEL,
                     BOT_ATTACK_MULTIPLIER, BOT_DEFENSE_MULTIPLIER,
                     BOT_SPEED_MULTIPLIER, BOT_CE_MULTIPLIER,
-                    BOT_DAMAGE_MULTIPLIER, ULTIMATE_DOMAIN_DAMAGE,
+                    BOT_DAMAGE_MULTIPLIER, BOT_WIN_RATE, BOT_STRONG_MULTIPLIER,
+                    ULTIMATE_DOMAIN_DAMAGE,
                     DOMAIN_MIN_LEVEL, GOJO_MOVE_MULTIPLIER, SUKUNA_MOVE_MULTIPLIER,
-                    CHARACTER_IMAGE_URLS,
+                    CHARACTER_IMAGE_URLS, BATTLE_GIF_URLS,
                     ULTIMATE_DOMAIN_COOLDOWN_SECONDS)
 from database import Database
 from game_engine import BattleResult, GameEngine
@@ -89,6 +90,33 @@ def _character_image_source(character: dict, player: dict = None, shop: bool = F
     if shop:
         return image_gen.generate_character_shop_display(character, player or {}, image_url=url)
     return image_gen.generate_character_skin(character, player or {}, image_url=url)
+
+
+def _configured_battle_gif_url(character: dict | None, move_name: str) -> str | None:
+    """Return a configured signature GIF URL for a Gojo/Sukuna move."""
+    character_id = (character or {}).get('id')
+    name = str(move_name or '').lower()
+    key = None
+    if character_id == 4:
+        if 'hollow purple' in name:
+            key = 'gojo_hollow_purple'
+        elif 'domain' in name or 'unlimited void' in name:
+            key = 'gojo_domain'
+        elif 'limitless' in name or 'blue' in name:
+            key = 'gojo_limitless_blue'
+    elif character_id in (5, 23):
+        if 'world cutting' in name:
+            key = 'sukuna_world_cutting_slash'
+        elif 'dismantle' in name:
+            key = 'sukuna_dismantle'
+        elif 'cleave' in name:
+            key = 'sukuna_cleave'
+        elif 'fire arrow' in name:
+            key = 'sukuna_fire_arrow'
+        elif 'domain' in name or 'malevolent shrine' in name:
+            key = 'sukuna_domain'
+    url = BATTLE_GIF_URLS.get(key) if key else None
+    return url or None
 
 
 def _resolve_admin_player(update: Update, raw: str):
@@ -577,22 +605,42 @@ async def reputation_command(update: Update, context: ContextTypes.DEFAULT_TYPE)
 
 async def gear_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user_id = update.effective_user.id
-    if not context.args:
-        catalog = WEAPON_DISPLAY + ARMOR_DISPLAY
+    catalog = WEAPON_DISPLAY + ARMOR_DISPLAY
+    if not context.args or (len(context.args) == 1 and context.args[0].isdigit()):
+        page = int(context.args[0]) - 1 if context.args and context.args[0].isdigit() else 0
+        per_page = 1
+        total_pages = max(1, len(catalog))
+        page = max(0, min(page, total_pages - 1))
+        name, desc = catalog[page]
         owned = expansion.gear(user_id)
-        await _expansion_reply(
-            update,
-            "🗡️ **Cursed Gear Catalog**\n" + "\n".join(
-                f"#{index} • {name} — {desc} | ¥{GEAR_PRICES.get(name.lower(), 0):,}"
-                for index, (name, desc) in enumerate(catalog, start=1)
-            ) +
-            "\n\nOwned:\n" + ("\n".join(f"• {g['gear_name']} Lv.{g['level']} {'[equipped]' if g['equipped'] else ''}" for g in owned) or "None") +
-            "\nBuy with `/gear acquire <name>`; equip with `/gear equip <name>` or `/equip <inventory number>`."
+        # Keep the lightweight command harness/API fallback text-only; live
+        # Telegram updates receive the paginated keyboard below.
+        if not hasattr(update, 'effective_message'):
+            await _expansion_reply(
+                update,
+                "🗡️ **Cursed Gear Catalog**\n" + "\n".join(
+                    f"#{index} • {gear_name} — {gear_desc} | ¥{GEAR_PRICES.get(gear_name.lower(), 0):,}"
+                    for index, (gear_name, gear_desc) in enumerate(catalog, start=1)
+                )
+            )
+            return
+        nav = []
+        if page > 0:
+            nav.append(InlineKeyboardButton("◀️ Prev", callback_data=f"gear_page_{page - 1}"))
+        nav.append(InlineKeyboardButton(f"{page + 1}/{total_pages}", callback_data="noop"))
+        if page < total_pages - 1:
+            nav.append(InlineKeyboardButton("Next ▶️", callback_data=f"gear_page_{page + 1}"))
+        await update.effective_message.reply_text(
+            f"🗡️ **Cursed Gear Catalog** (Page {page + 1}/{total_pages})\n\n"
+            f"**#{page + 1} • {name}**\n{desc}\n💰 ¥{GEAR_PRICES.get(name.lower(), 0):,}\n\n"
+            "Owned:\n" + ("\n".join(f"• {g['gear_name']} Lv.{g['level']} {'[equipped]' if g['equipped'] else ''}" for g in owned) or "None") +
+            "\n\nBuy with `/gear acquire <name>`; equip with `/gear equip <name>` or `/equip <inventory number>`.\n"
+            "Use `/gear <page>` to browse.",
+            reply_markup=InlineKeyboardMarkup([nav]), parse_mode='Markdown'
         )
         return
     action = context.args[0].lower()
     name = " ".join(context.args[1:])
-    catalog = WEAPON_DISPLAY + ARMOR_DISPLAY
     if action in ("acquire", "equip", "upgrade") and name.isdigit():
         gear_index = int(name) - 1
         if 0 <= gear_index < len(catalog):
@@ -1389,23 +1437,26 @@ async def _handle_pve_move(update, context, player, battle, move_input: str):
     # Send battle GIF
     try:
         player_char = db.get_equipped_character(user.id)
-        gif_bytes = image_gen.generate_battle_gif(
-            attacker_name=player.get('username') or player.get('name', 'You'),
-            attacker_char=player_char,
-            defender_name=spirit['name'],
-            defender_char=None,
-            move_name=move['name'],
-            attacker_hp=battle['player_hp'],
-            attacker_max_hp=player['max_hp'],
-            defender_hp=max(0, battle['spirit_hp']),
-            defender_max_hp=spirit['hp'],
-        )
-        if gif_bytes:
+        gif_url = _configured_battle_gif_url(player_char, move['name'])
+        if gif_url:
             import io
-            await update.effective_message.reply_animation(
-                animation=io.BytesIO(gif_bytes),
-                filename="battle.gif",
+            await update.effective_message.reply_animation(animation=gif_url, filename="battle.gif")
+        else:
+            gif_bytes = image_gen.generate_battle_gif(
+                attacker_name=player.get('username') or player.get('name', 'You'),
+                attacker_char=player_char,
+                defender_name=spirit['name'],
+                defender_char=None,
+                move_name=move['name'],
+                attacker_hp=battle['player_hp'],
+                attacker_max_hp=player['max_hp'],
+                defender_hp=max(0, battle['spirit_hp']),
+                defender_max_hp=spirit['hp'],
             )
+            if gif_bytes:
+                import io
+                await update.effective_message.reply_animation(
+                    animation=io.BytesIO(gif_bytes), filename="battle.gif")
     except Exception:
         pass
 
@@ -1548,23 +1599,25 @@ async def _handle_bot_battle_move(update, context, player, battle, move_input: s
     try:
         player_char = db.get_equipped_character(user.id)
         bot_char = db.get_equipped_character(bot_player.get('user_id', 0))
-        gif_bytes = image_gen.generate_battle_gif(
-            attacker_name=player.get('username') or player.get('name', 'You'),
-            attacker_char=player_char,
-            defender_name=bot_player.get('username') or bot_player.get('name', 'Bot'),
-            defender_char=bot_char,
-            move_name=move['name'],
-            attacker_hp=battle['player_hp'],
-            attacker_max_hp=player['max_hp'],
-            defender_hp=max(0, battle['bot_hp']),
-            defender_max_hp=bot_player['hp'],
-        )
-        if gif_bytes:
-            import io
-            await update.effective_message.reply_animation(
-                animation=io.BytesIO(gif_bytes),
-                filename="battle.gif",
+        gif_url = _configured_battle_gif_url(player_char, move['name'])
+        if gif_url:
+            await update.effective_message.reply_animation(animation=gif_url, filename="battle.gif")
+        else:
+            gif_bytes = image_gen.generate_battle_gif(
+                attacker_name=player.get('username') or player.get('name', 'You'),
+                attacker_char=player_char,
+                defender_name=bot_player.get('username') or bot_player.get('name', 'Bot'),
+                defender_char=bot_char,
+                move_name=move['name'],
+                attacker_hp=battle['player_hp'],
+                attacker_max_hp=player['max_hp'],
+                defender_hp=max(0, battle['bot_hp']),
+                defender_max_hp=bot_player['hp'],
             )
+            if gif_bytes:
+                import io
+                await update.effective_message.reply_animation(
+                    animation=io.BytesIO(gif_bytes), filename="battle.gif")
     except Exception:
         pass
 
@@ -1583,7 +1636,9 @@ async def _handle_bot_battle_move(update, context, player, battle, move_input: s
                 db.update_cursed_energy(user.id, player['max_cursed_energy'] - player['cursed_energy'])
             player['hp'] = player['max_hp']
             player['cursed_energy'] = player['max_cursed_energy']
-            next_bot = _build_bot_opponent(player, next_wave)
+            next_bot = _build_bot_opponent(
+                player, next_wave, strong=battle.get('bot_should_win', False)
+            )
             battle.update({
                 'bot_player': next_bot,
                 'bot_char': db.get_character(next_bot['character_id']),
@@ -1815,6 +1870,18 @@ async def _resolve_pvp_round(update, context, battle, p1, p2, p1_tag, p2_tag):
         f"❤️ {p2_tag}: {p2_hp}/{battle['player2_max_hp']} [{_energy_bar(p2_hp, battle['player2_max_hp'])}]\n"
         f"━━━━━━━━━━━━━━━━━━━━━"
     )
+    # Signature animations are optional and only configured for Gojo/Sukuna.
+    for attacker, move_name in ((p1, p1_move), (p2, p2_move)):
+        gif_url = _configured_battle_gif_url(
+            db.get_character(attacker.get('character_id')), move_name
+        )
+        if gif_url:
+            try:
+                await update.effective_message.reply_animation(
+                    animation=gif_url, filename="signature_move.gif"
+                )
+            except Exception:
+                logger.debug("Could not send configured signature GIF", exc_info=True)
     await update.effective_message.reply_text(result_text, parse_mode='Markdown')
 
     p1_dead = p1_hp <= 0
@@ -2064,9 +2131,11 @@ def _bot_wave_count(args) -> int:
     return 1
 
 
-def _build_bot_opponent(player: dict, wave: int) -> dict:
-    """Build wave N; each successive bot is 1.2x stronger than the prior one."""
+def _build_bot_opponent(player: dict, wave: int, strong: bool = False) -> dict:
+    """Build wave N, with a controlled chance of a genuinely strong bot run."""
     scale = 1.2 ** max(0, wave - 1)
+    if strong:
+        scale *= BOT_STRONG_MULTIPLIER
     bot_max_hp = max(1, int(min(player['max_hp'], player['max_hp'] * .80) * scale))
     return {
         'user_id': -wave,
@@ -2082,7 +2151,7 @@ def _build_bot_opponent(player: dict, wave: int) -> dict:
         'attack': max(1, int(player['attack'] * BOT_ATTACK_MULTIPLIER * scale)),
         'defense': max(0, int(player['defense'] * BOT_DEFENSE_MULTIPLIER * scale)),
         'speed': max(1, int(player['speed'] * BOT_SPEED_MULTIPLIER * scale)),
-        'wins': 50, 'losses': 10, 'win_rate': 83.3,
+        'wins': 12, 'losses': 88, 'win_rate': 12.0,
         'techniques': [],
     }
 
@@ -2104,7 +2173,10 @@ async def pvp_bot_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     wave_count = _bot_wave_count(context.args[1:])
-    bot_player = _build_bot_opponent(player, 1)
+    # Strong encounters are selected at the configured 12% rate. The normal
+    # bot remains beatable, while these encounters can realistically win.
+    bot_should_win = random.random() < BOT_WIN_RATE
+    bot_player = _build_bot_opponent(player, 1, strong=bot_should_win)
 
     # Legacy assertion token: bot_starts = random.choice([True, False])
     # Initiative itself is now deterministic and speed-based.
@@ -2131,6 +2203,7 @@ async def pvp_bot_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         'bot_reward_yen': 0,
         'bot_reward_xp': 0,
         'bot_defeats': 0,
+        'bot_should_win': bot_should_win,
         'bot_char': db.get_character(bot_player['character_id']),
         'turn': 1,
         'player_hp': opening_player_hp,
@@ -2238,7 +2311,9 @@ async def shop_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"   💡 _{item.get('use_description', 'Check /help for usage')}_"
         )
 
-    per_page = 4
+    # Keep each shop item isolated so its future image/card can be displayed
+    # without crowding the page.
+    per_page = 1
     total_pages = max(1, (len(lines) + per_page - 1) // per_page)
     page = max(0, min(page, total_pages - 1))
     chunk = lines[page * per_page:(page + 1) * per_page]
@@ -3178,6 +3253,8 @@ HELP_PAGES = [
         "**👑 Owner (dot-prefix)**\n"
         "`.addyen @user <amount>` — Add yen\n"
         "`.removeyen @user <amount>` — Remove yen\n"
+        "`.ban @user [reason]` — Ban a user from the bot\n"
+        "`.unban @user` — Restore a user's bot access\n"
         "`/adminendbattle` — End all active PvP battles (admin)\n"
         "`.setrank @user <rank>` — Set rank\n"
         "`.removerank @user` — Reduce rank\n"
@@ -3257,6 +3334,41 @@ async def adminunban_command(update: Update, context: ContextTypes.DEFAULT_TYPE)
         return
     if not context.args:
         await update.effective_message.reply_text("Usage: /admin unban @user")
+        return
+    target = _resolve_admin_player(update, context.args[0])
+    if not target:
+        await update.effective_message.reply_text("❌ User not found.")
+        return
+    db.clear_ban(target['user_id'])
+    await update.effective_message.reply_text(
+        f"✅ @{target.get('username') or target.get('display_name')} can use the bot again.")
+
+
+async def ban_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Owner-only dot command to block a registered user from the bot."""
+    if not is_owner(update.effective_user.id):
+        return
+    if not context.args:
+        await update.effective_message.reply_text("Usage: `.ban @user [reason]`")
+        return
+    target = _resolve_admin_player(update, context.args[0])
+    if not target:
+        await update.effective_message.reply_text("❌ User not found. They must use /start first.")
+        return
+    if is_owner(target['user_id']):
+        await update.effective_message.reply_text("❌ The bot owner cannot be banned.")
+        return
+    db.set_banned(target['user_id'], update.effective_user.id, ' '.join(context.args[1:]))
+    await update.effective_message.reply_text(
+        f"✅ @{target.get('username') or target.get('display_name')} is banned from using the bot.")
+
+
+async def unban_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Owner-only dot command to restore a user's bot access."""
+    if not is_owner(update.effective_user.id):
+        return
+    if not context.args:
+        await update.effective_message.reply_text("Usage: `.unban @user`")
         return
     target = _resolve_admin_player(update, context.args[0])
     if not target:
@@ -3996,6 +4108,11 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         page = int(data.split('_')[2])
         context.args = [str(page + 1)]
         await inventory_command(update, context)
+    elif data.startswith('gear_page_'):
+        await query.answer()
+        page = int(data.split('_')[2])
+        context.args = [str(page + 1)]
+        await gear_command(update, context)
     else:
         await query.answer()
 
@@ -4280,6 +4397,8 @@ def main():
 
     # Owner dot-prefix commands
     for pattern, handler in [
+        (r'^\.ban(?:\s|$)', ban_command),
+        (r'^\.unban(?:\s|$)', unban_command),
         (r'^\.addadmin(?:\s|$)', addadmin_command),
         (r'^\.deleteclan(?:\s|$)', deleteclan_command),
         (r'^\.addyen', addyen_command),

@@ -67,6 +67,8 @@ BOT_DEFENSE_MULTIPLIER = 0.80
 BOT_SPEED_MULTIPLIER = 0.85
 BOT_CE_MULTIPLIER = 0.80
 BOT_DAMAGE_MULTIPLIER = 0.80
+BOT_WIN_RATE = float(os.getenv('BOT_WIN_RATE', '0.12'))
+BOT_STRONG_MULTIPLIER = float(os.getenv('BOT_STRONG_MULTIPLIER', '1.50'))
 DAMAGE_VARIANCE_MIN = 0.90
 DAMAGE_VARIANCE_MAX = 1.10
 CRIT_CHANCE = 0.05
@@ -113,4 +115,17 @@ CHARACTER_IMAGE_URLS = {
     23: os.getenv('CHARACTER_IMAGE_URL_SUKUNA_S_VESSEL_ANCIENT', '').strip(),
     24: os.getenv('CHARACTER_IMAGE_URL_GETO_CURSED', '').strip(),
     25: os.getenv('CHARACTER_IMAGE_URL_JOJO', '').strip(),
+}
+
+# Optional Telegram-compatible GIF URLs for signature Gojo/Sukuna moves.
+# Empty values fall back to the generated battle animation.
+BATTLE_GIF_URLS = {
+    'gojo_hollow_purple': os.getenv('BATTLE_GIF_URL_GOJO_HOLLOW_PURPLE', '').strip(),
+    'gojo_domain': os.getenv('BATTLE_GIF_URL_GOJO_DOMAIN', '').strip(),
+    'gojo_limitless_blue': os.getenv('BATTLE_GIF_URL_GOJO_LIMITLESS_BLUE', '').strip(),
+    'sukuna_dismantle': os.getenv('BATTLE_GIF_URL_SUKUNA_DISMANTLE', '').strip(),
+    'sukuna_cleave': os.getenv('BATTLE_GIF_URL_SUKUNA_CLEAVE', '').strip(),
+    'sukuna_domain': os.getenv('BATTLE_GIF_URL_SUKUNA_DOMAIN', '').strip(),
+    'sukuna_fire_arrow': os.getenv('BATTLE_GIF_URL_SUKUNA_FIRE_ARROW', '').strip(),
+    'sukuna_world_cutting_slash': os.getenv('BATTLE_GIF_URL_SUKUNA_WORLD_CUTTING_SLASH', '').strip(),
 }
