@@ -338,11 +338,9 @@ def _calculate_move_damage(attacker: dict, defender: dict, move: dict,
     """
     if str(move.get('name') or '').lower() == 'dismantle':
         if attacker.get('character_id') == 23:
-            damage = random.randint(700, 1400)
-            return min(damage, max(1, int(target_max_hp * .60))) if target_max_hp else damage
+            return random.randint(700, 1400)
         if attacker.get('character_id') == 5:
-            damage = random.randint(700, 1200)
-            return min(damage, max(1, int(target_max_hp * .60))) if target_max_hp else damage
+            return random.randint(700, 1200)
     damage_min = move.get('damage_min')
     damage_max = move.get('damage_max')
     if damage_min is not None and damage_max is not None:
