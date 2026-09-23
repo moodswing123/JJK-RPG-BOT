@@ -165,10 +165,16 @@ def _mark_ultimate_domain(player: dict, move: dict) -> dict:
             move['ultimate_domain'] = True
             move['instant_defeat'] = True
             move['damage_override'] = ULTIMATE_DOMAIN_DAMAGE
+        elif character_id == 23:
+            move['damage_multiplier'] = round(float(move.get('damage_multiplier', move.get('dmg_mult', 1.0))) * SUKUNA_MOVE_MULTIPLIER * 2, 2)
+            move['dmg_mult'] = move['damage_multiplier']
     elif character_id == 4:
         move['damage_multiplier'] = round(float(move.get('damage_multiplier', move.get('dmg_mult', 1.0))) * GOJO_MOVE_MULTIPLIER, 2)
         move['dmg_mult'] = move['damage_multiplier']
-    elif character_id in (5, 23):
+    elif character_id == 23:
+        move['damage_multiplier'] = round(float(move.get('damage_multiplier', move.get('dmg_mult', 1.0))) * SUKUNA_MOVE_MULTIPLIER * 2, 2)
+        move['dmg_mult'] = move['damage_multiplier']
+    elif character_id == 5:
         move['damage_multiplier'] = round(float(move.get('damage_multiplier', move.get('dmg_mult', 1.0))) * SUKUNA_MOVE_MULTIPLIER, 2)
         move['dmg_mult'] = move['damage_multiplier']
     return move
@@ -233,15 +239,14 @@ def _calculate_move_damage(attacker: dict, defender: dict, move: dict,
                            target_max_hp: int | None = None) -> int:
     """Calculate technique damage without shrinking it to a weak target's HP.
 
-    Domains retain their special target-HP handling. Ordinary techniques scale
-    from the attacker's power and move multiplier; explicit character ranges
-    are used for the requested Dismantle variants.
+    Damage scales from attacker stats and move multipliers; it is not reduced
+    merely because the defender has low maximum HP.
     """
     if str(move.get('name') or '').lower() == 'dismantle':
         if attacker.get('character_id') == 23:
-            return random.randint(700, 1400)
+            return random.randint(1400, 2800)
         if attacker.get('character_id') == 5:
-            return random.randint(700, 1200)
+            return random.randint(700, 1400)
     damage_min = move.get('damage_min')
     damage_max = move.get('damage_max')
     if damage_min is not None and damage_max is not None:

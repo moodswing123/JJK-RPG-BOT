@@ -707,15 +707,20 @@ class Database:
     def _migrate_character_attack_balance(self):
         """Keep existing character rows aligned with the live move rebalance."""
         updates = {
+            'Satoru Gojo': {
+                'name': 'Hollow Purple', 'dmg_mult': 14.0,
+                'damage_min': 700, 'damage_max': 1400,
+                'description': 'Hollow Purple — 700–1400 damage'
+            },
             'Ryomen Sukuna': {
-                'name': 'Dismantle', 'dmg_mult': 10.0,
-                'damage_min': 700, 'damage_max': 1200,
-                'description': 'King of Curses slash — 700–1200 damage'
+                'name': 'Dismantle', 'dmg_mult': 14.0,
+                'damage_min': 700, 'damage_max': 1400,
+                'description': 'King of Curses slash — 700–1400 damage'
             },
             "Sukuna's Vessel (Ancient)": {
-                'name': 'Dismantle', 'dmg_mult': 8.0,
-                'damage_min': 700, 'damage_max': 1400,
-                'description': 'Ancient Sukuna slash — 700–1400 damage'
+                'name': 'Dismantle', 'dmg_mult': 28.0,
+                'damage_min': 1400, 'damage_max': 2800,
+                'description': 'Ancient Sukuna slash — 2x Dismantle power (1400–2800 damage)'
             },
         }
         with self._conn() as conn:
@@ -730,6 +735,17 @@ class Database:
                 if not attacks:
                     continue
                 attacks[0].update(patch)
+                if character_name == 'Satoru Gojo':
+                    attacks[0]['damage_min'] = 700
+                    attacks[0]['damage_max'] = 1400
+                if character_name == "Sukuna's Vessel (Ancient)":
+                    # Ancient Vessel is always exactly 2x Sukuna's character
+                    # moves, even after restarts. Domains are scaled in bot.py.
+                    if len(attacks) > 1:
+                        attacks[1]['dmg_mult'] = 16.0
+                    if len(attacks) >= 3:
+                        attacks[2]['dmg_mult'] = 16.0
+                        attacks[2]['description'] = 'Ancient World Cutting Slash — 2x Sukuna power'
                 conn.execute(
                     "UPDATE characters SET attacks=%s WHERE id=%s",
                     (json.dumps(attacks), row['id'])

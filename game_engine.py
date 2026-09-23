@@ -135,10 +135,9 @@ class GameEngine:
             damage *= CRIT_MULTIPLIER
         damage *= max(0.5, float(attacker_modifiers.get('damage_multiplier', 1.0)))
         damage *= max(0.0, 1.0 - min(0.5, float(defender_modifiers.get('damage_reduction', 0))))
-        result = max(1, int(damage))
-        if target_max_hp and target_max_hp > 0:
-            result = min(result, max(1, int(target_max_hp * max(.10, min(.60, damage_cap_ratio)))))
-        return result
+        # Do not scale damage down based on the defender's maximum HP. Move
+        # power must come from the attacker's stats and technique multiplier.
+        return max(1, int(damage))
 
     def calculate_pvp_damage(self, attacker: Dict, defender: Dict, move: str) -> Dict:
         multiplier = 1.8 if move == 'technique' else 1.0
