@@ -1720,8 +1720,8 @@ async def _handle_bot_battle_move(update, context, player, battle, move_input: s
         logger.exception("Battle media could not be sent")
 
     if battle['bot_hp'] <= 0:
-        reward = max(2000, min(10000, int(4000 * (player['level'] / 10))))
-        xp_gain = min(2500, int(reward * 0.5))
+        reward = max(2000, int(4000 * (player['level'] / 10)))
+        xp_gain = int(reward * 0.5)
         battle['bot_reward_yen'] = battle.get('bot_reward_yen', 0) + reward
         battle['bot_reward_xp'] = battle.get('bot_reward_xp', 0) + xp_gain
         battle['bot_defeats'] = battle.get('bot_defeats', 0) + 1
