@@ -88,6 +88,7 @@ class Database:
                     techniques  TEXT DEFAULT '[]',
                     artifacts   TEXT DEFAULT '[]',
                     inventory   TEXT DEFAULT '[]',
+                    gear        TEXT DEFAULT '[]',
                     last_daily  TEXT,
                     created_at  TEXT,
                     faction     TEXT,
@@ -269,6 +270,7 @@ class Database:
             conn.execute("ALTER TABLE players ADD COLUMN IF NOT EXISTS clan_key TEXT")
             conn.execute("ALTER TABLE players ADD COLUMN IF NOT EXISTS innate_technique TEXT")
             conn.execute("ALTER TABLE players ADD COLUMN IF NOT EXISTS post_cap_steps INTEGER DEFAULT 0")
+            conn.execute("ALTER TABLE players ADD COLUMN IF NOT EXISTS gear TEXT DEFAULT '[]'")
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS player_characters (
                     user_id BIGINT NOT NULL,
@@ -804,7 +806,7 @@ class Database:
         if row is None:
             return None
         p = dict(row)
-        for field in ('techniques', 'artifacts', 'inventory'):
+        for field in ('techniques', 'artifacts', 'inventory', 'gear'):
             try:
                 p[field] = json.loads(p[field]) if p[field] else []
             except Exception:
@@ -1176,6 +1178,14 @@ class Database:
             value = max(1, int(value))
         with self._conn() as conn:
             conn.execute(f"UPDATE players SET {stat}=%s WHERE user_id=%s", (value, user_id))
+
+    def save_gear(self, user_id: int, gear: list) -> bool:
+        with self._conn() as conn:
+            row = conn.execute("SELECT 1 FROM players WHERE user_id=%s", (user_id,)).fetchone()
+            if not row:
+                return False
+            conn.execute("UPDATE players SET gear=%s WHERE user_id=%s", (json.dumps(gear), user_id))
+        return True
 
     def heal_player(self, user_id: int) -> Optional[int]:
         player = self.get_player(user_id)

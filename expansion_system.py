@@ -106,6 +106,9 @@ class ExpansionSystem:
                 if player:
                     p["clan"] = player.get("clan_key")
                     p["innate_technique"] = player.get("innate_technique")
+                    saved_gear = player.get("gear") or []
+                    if isinstance(saved_gear, list):
+                        p["gear"] = saved_gear
                 domain = self.db.get_user_domain(user_id)
                 if domain:
                     p["domain"] = {
@@ -362,6 +365,8 @@ class ExpansionSystem:
                 return False, f"Not enough yen. This gear costs ¥{price:,}; you have ¥{int(player.get('yen', 0)):,}."
             self.db.deduct_yen(user_id, price)
         p["gear"].append({"gear_name": name, "level": 1, "equipped": False, "purchase_price": price})
+        if self.db:
+            self.db.save_gear(user_id, p["gear"])
         return True, f"Purchased gear: {name} for ¥{price:,}"
 
     def equip_gear(self, user_id, name):
@@ -369,6 +374,8 @@ class ExpansionSystem:
         for g in p.setdefault("gear", []):
             if g["gear_name"].lower() == name.lower():
                 g["equipped"] = True
+                if self.db:
+                    self.db.save_gear(user_id, p["gear"])
                 return True, f"Equipped {g['gear_name']}"
         return False, "Gear not found."
 
@@ -377,6 +384,8 @@ class ExpansionSystem:
         for g in p.setdefault("gear", []):
             if g["gear_name"].lower() == name.lower():
                 g["level"] += 1
+                if self.db:
+                    self.db.save_gear(user_id, p["gear"])
                 return True, f"Upgraded {g['gear_name']} to Lv.{g['level']}"
         return False, "Gear not found."
 
