@@ -1261,7 +1261,10 @@ async def characters_command(update: Update, context: ContextTypes.DEFAULT_TYPE)
         )
         return
 
-    text, keyboard, char = _build_char_page(characters, 0, player)
+    page_arg = next((arg for arg in context.args if str(arg).isdigit()), None)
+    page = int(page_arg) - 1 if page_arg else 0
+    page = max(0, min(page, len(characters) - 1))
+    text, keyboard, char = _build_char_page(characters, page, player)
 
     try:
         img = _character_image_source(char, player or {}, shop=True)
@@ -3194,7 +3197,7 @@ HELP_PAGES = [
         "`/p` or `/profile` — View full profile\n"
         "`/s` or `/stats` — Quick combat stats\n"
         "`/wallet` — View your yen balance\n"
-        "`/characters` — Browse & choose fighter\n"
+        "`/characters [page]` — Browse & choose fighter\n"
         "`/rank` — Your rank & requirements\n"
         "`/leaderboard` — Top sorcerers\n"
         "`/missions` — Daily quests\n"
