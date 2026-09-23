@@ -167,6 +167,28 @@ async def _reply_battle_media(message, data: bytes, media_type: str):
         )
 
 
+async def _send_configured_battle_media(message, url: str | None) -> bool:
+    """Send configured Catbox media, falling back from bytes to direct URL."""
+    if not url:
+        return False
+    downloaded_media = _download_battle_media(url)
+    if downloaded_media:
+        data, media_type = downloaded_media
+        await _reply_battle_media(message, data, media_type)
+        return True
+
+    media_type = 'mp4' if '.mp4' in url.lower().split('?', 1)[0] else 'gif'
+    try:
+        if media_type == 'mp4':
+            await message.reply_video(video=url, filename='battle.mp4', supports_streaming=True)
+        else:
+            await message.reply_animation(animation=url, filename='battle.gif')
+        return True
+    except Exception:
+        logger.exception("Direct battle media URL could not be sent: %s", url)
+        return False
+
+
 def _resolve_admin_player(update: Update, raw: str):
     """Resolve admin targets from @usernames, IDs, or text mentions."""
     token = str(raw or '').strip().lstrip('@')
@@ -1511,10 +1533,8 @@ async def _handle_pve_move(update, context, player, battle, move_input: str):
     try:
         player_char = db.get_equipped_character(user.id)
         gif_url = _configured_battle_gif_url(player_char, move['name'])
-        downloaded_media = _download_battle_media(gif_url) if gif_url else None
-        if downloaded_media:
-            gif_bytes, media_type = downloaded_media
-        else:
+        media_sent = await _send_configured_battle_media(update.effective_message, gif_url)
+        if not media_sent:
             media_type = 'gif'
             gif_bytes = image_gen.generate_battle_gif(
                 attacker_name=player.get('username') or player.get('name', 'You'),
@@ -1527,10 +1547,10 @@ async def _handle_pve_move(update, context, player, battle, move_input: str):
                 defender_hp=max(0, battle['spirit_hp']),
                 defender_max_hp=spirit['hp'],
             )
-        if gif_bytes:
+        if not media_sent and gif_bytes:
             await _reply_battle_media(update.effective_message, gif_bytes, media_type)
     except Exception:
-        pass
+        logger.exception("Battle media could not be sent")
 
     # Spirit defeated
     if battle['spirit_hp'] <= 0:
@@ -1672,11 +1692,8 @@ async def _handle_bot_battle_move(update, context, player, battle, move_input: s
         player_char = db.get_equipped_character(user.id)
         bot_char = db.get_equipped_character(bot_player.get('user_id', 0))
         gif_url = _configured_battle_gif_url(player_char, move['name'])
-        downloaded_media = _download_battle_media(gif_url) if gif_url else None
-        if downloaded_media:
-            gif_bytes, media_type = downloaded_media
-        else:
-            media_type = 'gif'
+        media_sent = await _send_configured_battle_media(update.effective_message, gif_url)
+        if not media_sent:
             gif_bytes = image_gen.generate_battle_gif(
                 attacker_name=player.get('username') or player.get('name', 'You'),
                 attacker_char=player_char,
@@ -1688,10 +1705,11 @@ async def _handle_bot_battle_move(update, context, player, battle, move_input: s
                 defender_hp=max(0, battle['bot_hp']),
                 defender_max_hp=bot_player['hp'],
             )
-        if gif_bytes:
+            media_type = 'gif'
+        if not media_sent and gif_bytes:
             await _reply_battle_media(update.effective_message, gif_bytes, media_type)
     except Exception:
-        pass
+        logger.exception("Battle media could not be sent")
 
     if battle['bot_hp'] <= 0:
         reward = max(2000, min(10000, int(4000 * (player['level'] / 10))))
@@ -1947,13 +1965,10 @@ async def _resolve_pvp_round(update, context, battle, p1, p2, p1_tag, p2_tag):
         gif_url = _configured_battle_gif_url(
             db.get_character(attacker.get('character_id')), move_name
         )
-        downloaded_media = _download_battle_media(gif_url) if gif_url else None
-        if downloaded_media:
-            gif_bytes, media_type = downloaded_media
-            try:
-                await _reply_battle_media(update.effective_message, gif_bytes, media_type)
-            except Exception:
-                logger.debug("Could not send configured signature GIF", exc_info=True)
+        try:
+            await _send_configured_battle_media(update.effective_message, gif_url)
+        except Exception:
+            logger.exception("Could not send configured signature battle media")
     await update.effective_message.reply_text(result_text, parse_mode='Markdown')
 
     p1_dead = p1_hp <= 0
