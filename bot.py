@@ -120,20 +120,25 @@ def _configured_battle_gif_url(character: dict | None, move_name: str) -> str | 
     return url or None
 
 
-def _download_battle_gif(url: str) -> bytes | None:
-    """Download a configured public GIF so Telegram receives actual bytes."""
+def _download_battle_media(url: str) -> tuple[bytes, str] | None:
+    """Download a Catbox GIF or MP4 and identify the Telegram media type."""
     if not url or not url.lower().startswith(('http://', 'https://')):
         return None
     try:
         request = Request(url, headers={'User-Agent': 'JJK-RPG-BOT/1.0'})
         with urlopen(request, timeout=8) as response:
-            data = response.read(8 * 1024 * 1024 + 1)
-        if data and len(data) <= 8 * 1024 * 1024 and data[:6] in (b'GIF87a', b'GIF89a'):
-            return data
-        logger.warning("Configured battle animation is not a valid GIF: %s", url)
+            data = response.read(50 * 1024 * 1024 + 1)
+        if not data or len(data) > 50 * 1024 * 1024:
+            logger.warning("Configured battle media is too large: %s", url)
+            return None
+        if data[:6] in (b'GIF87a', b'GIF89a'):
+            return data, 'gif'
+        if b'ftyp' in data[:32]:
+            return data, 'mp4'
+        logger.warning("Configured battle media is neither GIF nor MP4: %s", url)
         return None
     except Exception:
-        logger.warning("Configured battle GIF could not be downloaded: %s", url, exc_info=True)
+        logger.warning("Configured battle media could not be downloaded: %s", url, exc_info=True)
         return None
 
 
@@ -143,11 +148,23 @@ def _gear_image_url(name: str) -> str | None:
     return url or None
 
 
-def _gif_upload(data: bytes, filename: str = "battle.gif"):
+def _media_upload(data: bytes, filename: str):
     import io
     stream = io.BytesIO(data)
     stream.name = filename
     return stream
+
+
+async def _reply_battle_media(message, data: bytes, media_type: str):
+    if media_type == 'mp4':
+        await message.reply_video(
+            video=_media_upload(data, 'battle.mp4'),
+            filename='battle.mp4', supports_streaming=True
+        )
+    else:
+        await message.reply_animation(
+            animation=_media_upload(data, 'battle.gif'), filename='battle.gif'
+        )
 
 
 def _resolve_admin_player(update: Update, raw: str):
@@ -1494,8 +1511,11 @@ async def _handle_pve_move(update, context, player, battle, move_input: str):
     try:
         player_char = db.get_equipped_character(user.id)
         gif_url = _configured_battle_gif_url(player_char, move['name'])
-        gif_bytes = _download_battle_gif(gif_url) if gif_url else None
-        if not gif_bytes:
+        downloaded_media = _download_battle_media(gif_url) if gif_url else None
+        if downloaded_media:
+            gif_bytes, media_type = downloaded_media
+        else:
+            media_type = 'gif'
             gif_bytes = image_gen.generate_battle_gif(
                 attacker_name=player.get('username') or player.get('name', 'You'),
                 attacker_char=player_char,
@@ -1508,8 +1528,7 @@ async def _handle_pve_move(update, context, player, battle, move_input: str):
                 defender_max_hp=spirit['hp'],
             )
         if gif_bytes:
-            await update.effective_message.reply_animation(
-                animation=_gif_upload(gif_bytes), filename="battle.gif")
+            await _reply_battle_media(update.effective_message, gif_bytes, media_type)
     except Exception:
         pass
 
@@ -1653,8 +1672,11 @@ async def _handle_bot_battle_move(update, context, player, battle, move_input: s
         player_char = db.get_equipped_character(user.id)
         bot_char = db.get_equipped_character(bot_player.get('user_id', 0))
         gif_url = _configured_battle_gif_url(player_char, move['name'])
-        gif_bytes = _download_battle_gif(gif_url) if gif_url else None
-        if not gif_bytes:
+        downloaded_media = _download_battle_media(gif_url) if gif_url else None
+        if downloaded_media:
+            gif_bytes, media_type = downloaded_media
+        else:
+            media_type = 'gif'
             gif_bytes = image_gen.generate_battle_gif(
                 attacker_name=player.get('username') or player.get('name', 'You'),
                 attacker_char=player_char,
@@ -1667,8 +1689,7 @@ async def _handle_bot_battle_move(update, context, player, battle, move_input: s
                 defender_max_hp=bot_player['hp'],
             )
         if gif_bytes:
-            await update.effective_message.reply_animation(
-                animation=_gif_upload(gif_bytes), filename="battle.gif")
+            await _reply_battle_media(update.effective_message, gif_bytes, media_type)
     except Exception:
         pass
 
@@ -1926,12 +1947,11 @@ async def _resolve_pvp_round(update, context, battle, p1, p2, p1_tag, p2_tag):
         gif_url = _configured_battle_gif_url(
             db.get_character(attacker.get('character_id')), move_name
         )
-        gif_bytes = _download_battle_gif(gif_url) if gif_url else None
-        if gif_bytes:
+        downloaded_media = _download_battle_media(gif_url) if gif_url else None
+        if downloaded_media:
+            gif_bytes, media_type = downloaded_media
             try:
-                await update.effective_message.reply_animation(
-                    animation=_gif_upload(gif_bytes, "signature_move.gif"), filename="signature_move.gif"
-                )
+                await _reply_battle_media(update.effective_message, gif_bytes, media_type)
             except Exception:
                 logger.debug("Could not send configured signature GIF", exc_info=True)
     await update.effective_message.reply_text(result_text, parse_mode='Markdown')
