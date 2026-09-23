@@ -27,7 +27,7 @@ from config import (BOT_TOKEN, OWNER_ID, ADMIN_IDS, MAX_LEVEL,
                     BOT_DAMAGE_MULTIPLIER, BOT_WIN_RATE, BOT_STRONG_MULTIPLIER,
                     ULTIMATE_DOMAIN_DAMAGE,
                     DOMAIN_MIN_LEVEL, GOJO_MOVE_MULTIPLIER, SUKUNA_MOVE_MULTIPLIER,
-                    CHARACTER_IMAGE_URLS, BATTLE_GIF_URLS,
+                    CHARACTER_IMAGE_URLS, BATTLE_GIF_URLS, GEAR_IMAGE_URLS,
                     ULTIMATE_DOMAIN_COOLDOWN_SECONDS)
 from database import Database
 from game_engine import BattleResult, GameEngine
@@ -128,10 +128,26 @@ def _download_battle_gif(url: str) -> bytes | None:
         request = Request(url, headers={'User-Agent': 'JJK-RPG-BOT/1.0'})
         with urlopen(request, timeout=8) as response:
             data = response.read(8 * 1024 * 1024 + 1)
-        return data if data and len(data) <= 8 * 1024 * 1024 else None
+        if data and len(data) <= 8 * 1024 * 1024 and data[:6] in (b'GIF87a', b'GIF89a'):
+            return data
+        logger.warning("Configured battle animation is not a valid GIF: %s", url)
+        return None
     except Exception:
         logger.warning("Configured battle GIF could not be downloaded: %s", url, exc_info=True)
         return None
+
+
+def _gear_image_url(name: str) -> str | None:
+    key = re.sub(r'[^a-z0-9]+', '_', str(name or '').lower()).strip('_')
+    url = GEAR_IMAGE_URLS.get(key)
+    return url or None
+
+
+def _gif_upload(data: bytes, filename: str = "battle.gif"):
+    import io
+    stream = io.BytesIO(data)
+    stream.name = filename
+    return stream
 
 
 def _resolve_admin_player(update: Update, raw: str):
@@ -650,14 +666,30 @@ async def gear_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         nav.append(InlineKeyboardButton(f"{page + 1}/{total_pages}", callback_data="noop"))
         if page < total_pages - 1:
             nav.append(InlineKeyboardButton("Next ▶️", callback_data=f"gear_page_{page + 1}"))
-        await update.effective_message.reply_text(
+        catalog_text = (
             f"🗡️ **Cursed Gear Catalog** (Page {page + 1}/{total_pages})\n\n"
             f"**#{page + 1} • {name}**\n{desc}\n💰 ¥{GEAR_PRICES.get(name.lower(), 0):,}\n\n"
             "Owned:\n" + ("\n".join(f"• {g['gear_name']} Lv.{g['level']} {'[equipped]' if g['equipped'] else ''}" for g in owned) or "None") +
             "\n\nBuy with `/gear acquire <name>`; equip with `/gear equip <name>` or `/equip <inventory number>`.\n"
-            "Use `/gear <page>` to browse.",
-            reply_markup=InlineKeyboardMarkup([nav]), parse_mode='Markdown'
+            "Use `/gear <page>` to browse."
         )
+        keyboard = InlineKeyboardMarkup([nav])
+        image_url = _gear_image_url(name)
+        if image_url:
+            try:
+                await update.effective_message.reply_photo(
+                    photo=image_url, caption=_safe_telegram_caption(catalog_text),
+                    reply_markup=keyboard, parse_mode='Markdown'
+                )
+            except Exception:
+                logger.warning("Configured gear image could not be sent: %s", image_url, exc_info=True)
+                await update.effective_message.reply_text(
+                    catalog_text, reply_markup=keyboard, parse_mode='Markdown'
+                )
+        else:
+            await update.effective_message.reply_text(
+                catalog_text, reply_markup=keyboard, parse_mode='Markdown'
+            )
         return
     action = context.args[0].lower()
     name = " ".join(context.args[1:])
@@ -1476,9 +1508,8 @@ async def _handle_pve_move(update, context, player, battle, move_input: str):
                 defender_max_hp=spirit['hp'],
             )
         if gif_bytes:
-            import io
             await update.effective_message.reply_animation(
-                animation=io.BytesIO(gif_bytes), filename="battle.gif")
+                animation=_gif_upload(gif_bytes), filename="battle.gif")
     except Exception:
         pass
 
@@ -1636,9 +1667,8 @@ async def _handle_bot_battle_move(update, context, player, battle, move_input: s
                 defender_max_hp=bot_player['hp'],
             )
         if gif_bytes:
-            import io
             await update.effective_message.reply_animation(
-                animation=io.BytesIO(gif_bytes), filename="battle.gif")
+                animation=_gif_upload(gif_bytes), filename="battle.gif")
     except Exception:
         pass
 
@@ -1899,9 +1929,8 @@ async def _resolve_pvp_round(update, context, battle, p1, p2, p1_tag, p2_tag):
         gif_bytes = _download_battle_gif(gif_url) if gif_url else None
         if gif_bytes:
             try:
-                import io
                 await update.effective_message.reply_animation(
-                    animation=io.BytesIO(gif_bytes), filename="signature_move.gif"
+                    animation=_gif_upload(gif_bytes, "signature_move.gif"), filename="signature_move.gif"
                 )
             except Exception:
                 logger.debug("Could not send configured signature GIF", exc_info=True)

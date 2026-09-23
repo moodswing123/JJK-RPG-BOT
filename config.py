@@ -129,3 +129,18 @@ BATTLE_GIF_URLS = {
     'sukuna_fire_arrow': os.getenv('BATTLE_GIF_URL_SUKUNA_FIRE_ARROW', '').strip(),
     'sukuna_world_cutting_slash': os.getenv('BATTLE_GIF_URL_SUKUNA_WORLD_CUTTING_SLASH', '').strip(),
 }
+
+# Optional public image URLs for the one-item-per-page gear catalog.
+GEAR_IMAGE_URLS = {
+    'sacred_axe_rita': os.getenv('GEAR_IMAGE_URL_SACRED_AXE_RITA', '').strip(),
+    'playful_cloud': os.getenv('GEAR_IMAGE_URL_PLAYFUL_CLOUD', '').strip(),
+    'split_soul_katana': os.getenv('GEAR_IMAGE_URL_SPLIT_SOUL_KATANA', '').strip(),
+    'inverted_spear_of_heaven': os.getenv('GEAR_IMAGE_URL_INVERTED_SPEAR_OF_HEAVEN', '').strip(),
+    'dragon_bone': os.getenv('GEAR_IMAGE_URL_DRAGON_BONE', '').strip(),
+    'chain_of_a_thousand_miles': os.getenv('GEAR_IMAGE_URL_CHAIN_OF_A_THOUSAND_MILES', '').strip(),
+    'black_rope': os.getenv('GEAR_IMAGE_URL_BLACK_ROPE', '').strip(),
+    'tokyo_jujutsu_robes': os.getenv('GEAR_IMAGE_URL_TOKYO_JUJUTSU_ROBES', '').strip(),
+    'simple_domain_vestments': os.getenv('GEAR_IMAGE_URL_SIMPLE_DOMAIN_VESTMENTS', '').strip(),
+    'disaster_curse_mantle': os.getenv('GEAR_IMAGE_URL_DISASTER_CURSE_MANTLE', '').strip(),
+    'heavenly_body_wraps': os.getenv('GEAR_IMAGE_URL_HEAVENLY_BODY_WRAPS', '').strip(),
+}
