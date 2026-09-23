@@ -15,6 +15,7 @@ import sys
 import time
 from datetime import datetime
 from typing import Optional
+from urllib.request import Request, urlopen
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup, InputMediaPhoto
 from telegram.ext import (
     Application, CommandHandler, MessageHandler,
@@ -119,6 +120,20 @@ def _configured_battle_gif_url(character: dict | None, move_name: str) -> str | 
     return url or None
 
 
+def _download_battle_gif(url: str) -> bytes | None:
+    """Download a configured public GIF so Telegram receives actual bytes."""
+    if not url or not url.lower().startswith(('http://', 'https://')):
+        return None
+    try:
+        request = Request(url, headers={'User-Agent': 'JJK-RPG-BOT/1.0'})
+        with urlopen(request, timeout=8) as response:
+            data = response.read(8 * 1024 * 1024 + 1)
+        return data if data and len(data) <= 8 * 1024 * 1024 else None
+    except Exception:
+        logger.warning("Configured battle GIF could not be downloaded: %s", url, exc_info=True)
+        return None
+
+
 def _resolve_admin_player(update: Update, raw: str):
     """Resolve admin targets from @usernames, IDs, or text mentions."""
     token = str(raw or '').strip().lstrip('@')
@@ -182,7 +197,7 @@ def _mark_ultimate_domain(player: dict, move: dict) -> dict:
             move['domain_locked'] = True
             move['domain_unlock_level'] = DOMAIN_MIN_LEVEL
             move['domain_lock_reason'] = _domain_gate(player)[1]
-        elif character_id in (4, 5, 25):
+        elif character_id in (4, 5):
             move['ultimate_domain'] = True
             move['instant_defeat'] = True
             move['damage_override'] = ULTIMATE_DOMAIN_DAMAGE
@@ -206,6 +221,9 @@ def _combat_modifiers(attacker: dict, defender: dict, move: dict = None):
         name = str(gear.get('gear_name', '')).lower()
         if 'split soul' in name:
             attack_mod['defense_penetration'] = min(.50, attack_mod.get('defense_penetration', 0) + .04 * level)
+        elif 'sacred axe rita' in name:
+            attack_mod['damage_multiplier'] = min(1.25, attack_mod.get('damage_multiplier', 1.0) + .05 * level)
+            attack_mod['defense_penetration'] = min(.20, attack_mod.get('defense_penetration', 0) + .03 * level)
         elif 'dragon bone' in name:
             attack_mod['crit_bonus'] = min(.15, attack_mod.get('crit_bonus', 0) + .02 * level)
         elif 'playful cloud' in name or 'robe' in name or 'vestment' in name:
@@ -257,9 +275,11 @@ def _calculate_move_damage(attacker: dict, defender: dict, move: dict,
     """
     if str(move.get('name') or '').lower() == 'dismantle':
         if attacker.get('character_id') == 23:
-            return random.randint(700, 1400)
+            damage = random.randint(700, 1400)
+            return min(damage, max(1, int(target_max_hp * .60))) if target_max_hp else damage
         if attacker.get('character_id') == 5:
-            return random.randint(700, 1200)
+            damage = random.randint(700, 1200)
+            return min(damage, max(1, int(target_max_hp * .60))) if target_max_hp else damage
     damage_min = move.get('damage_min')
     damage_max = move.get('damage_max')
     if damage_min is not None and damage_max is not None:
@@ -269,7 +289,7 @@ def _calculate_move_damage(attacker: dict, defender: dict, move: dict,
     dmg_mult = move.get('damage_multiplier', move.get('dmg_mult', 1.0))
     return game.calculate_damage(
         int(attacker['attack'] * dmg_mult), defender['defense'],
-        target_max_hp=target_max_hp if is_domain else None,
+        target_max_hp=target_max_hp,
         attacker_level=attacker.get('level', 1),
         defender_level=defender.get('level', 1),
         attacker_modifiers=attack_mod,
@@ -657,6 +677,7 @@ async def gear_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 WEAPON_DISPLAY = [(row[0], row[2]) for row in [
+    ("Sacred Axe Rita", "", "+100 ATK, +50 DEF"),
     ("Playful Cloud", "", "Defense scaling"), ("Split Soul Katana", "", "20% defense penetration"),
     ("Inverted Spear of Heaven", "", "Technique dispel"), ("Dragon Bone", "", "Critical CE release"),
     ("Chain of a Thousand Miles", "", "Ranged accuracy"), ("Black Rope", "", "Domain disruption"),
@@ -1438,10 +1459,8 @@ async def _handle_pve_move(update, context, player, battle, move_input: str):
     try:
         player_char = db.get_equipped_character(user.id)
         gif_url = _configured_battle_gif_url(player_char, move['name'])
-        if gif_url:
-            import io
-            await update.effective_message.reply_animation(animation=gif_url, filename="battle.gif")
-        else:
+        gif_bytes = _download_battle_gif(gif_url) if gif_url else None
+        if not gif_bytes:
             gif_bytes = image_gen.generate_battle_gif(
                 attacker_name=player.get('username') or player.get('name', 'You'),
                 attacker_char=player_char,
@@ -1453,10 +1472,10 @@ async def _handle_pve_move(update, context, player, battle, move_input: str):
                 defender_hp=max(0, battle['spirit_hp']),
                 defender_max_hp=spirit['hp'],
             )
-            if gif_bytes:
-                import io
-                await update.effective_message.reply_animation(
-                    animation=io.BytesIO(gif_bytes), filename="battle.gif")
+        if gif_bytes:
+            import io
+            await update.effective_message.reply_animation(
+                animation=io.BytesIO(gif_bytes), filename="battle.gif")
     except Exception:
         pass
 
@@ -1600,9 +1619,8 @@ async def _handle_bot_battle_move(update, context, player, battle, move_input: s
         player_char = db.get_equipped_character(user.id)
         bot_char = db.get_equipped_character(bot_player.get('user_id', 0))
         gif_url = _configured_battle_gif_url(player_char, move['name'])
-        if gif_url:
-            await update.effective_message.reply_animation(animation=gif_url, filename="battle.gif")
-        else:
+        gif_bytes = _download_battle_gif(gif_url) if gif_url else None
+        if not gif_bytes:
             gif_bytes = image_gen.generate_battle_gif(
                 attacker_name=player.get('username') or player.get('name', 'You'),
                 attacker_char=player_char,
@@ -1614,16 +1632,16 @@ async def _handle_bot_battle_move(update, context, player, battle, move_input: s
                 defender_hp=max(0, battle['bot_hp']),
                 defender_max_hp=bot_player['hp'],
             )
-            if gif_bytes:
-                import io
-                await update.effective_message.reply_animation(
-                    animation=io.BytesIO(gif_bytes), filename="battle.gif")
+        if gif_bytes:
+            import io
+            await update.effective_message.reply_animation(
+                animation=io.BytesIO(gif_bytes), filename="battle.gif")
     except Exception:
         pass
 
     if battle['bot_hp'] <= 0:
-        reward = max(2000, int(4000 * (player['level'] / 10)))
-        xp_gain = int(reward * 0.5)
+        reward = max(2000, min(10000, int(4000 * (player['level'] / 10))))
+        xp_gain = min(2500, int(reward * 0.5))
         battle['bot_reward_yen'] = battle.get('bot_reward_yen', 0) + reward
         battle['bot_reward_xp'] = battle.get('bot_reward_xp', 0) + xp_gain
         battle['bot_defeats'] = battle.get('bot_defeats', 0) + 1
@@ -1875,10 +1893,12 @@ async def _resolve_pvp_round(update, context, battle, p1, p2, p1_tag, p2_tag):
         gif_url = _configured_battle_gif_url(
             db.get_character(attacker.get('character_id')), move_name
         )
-        if gif_url:
+        gif_bytes = _download_battle_gif(gif_url) if gif_url else None
+        if gif_bytes:
             try:
+                import io
                 await update.effective_message.reply_animation(
-                    animation=gif_url, filename="signature_move.gif"
+                    animation=io.BytesIO(gif_bytes), filename="signature_move.gif"
                 )
             except Exception:
                 logger.debug("Could not send configured signature GIF", exc_info=True)

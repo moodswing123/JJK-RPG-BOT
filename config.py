@@ -74,16 +74,16 @@ DAMAGE_VARIANCE_MAX = 1.10
 CRIT_CHANCE = 0.05
 CRIT_MULTIPLIER = 1.60
 # Top-tier character passives and persistent ultimate-domain cooldown.
-SUKUNA_DAMAGE_MULTIPLIER = 8.10
-SUKUNA_DEFENSE_PENETRATION = 7.12
-GOJO_DAMAGE_REDUCTION = 5.12
-GOJO_DODGE_CHANCE = 3.08
-JOJO_CRIT_BONUS = 3.03
+SUKUNA_DAMAGE_MULTIPLIER = 1.75
+SUKUNA_DEFENSE_PENETRATION = 0.35
+GOJO_DAMAGE_REDUCTION = 0.35
+GOJO_DODGE_CHANCE = 0.20
+JOJO_CRIT_BONUS = 0.10
 ULTIMATE_DOMAIN_COOLDOWN_SECONDS = 300
 ULTIMATE_DOMAIN_DAMAGE = 99999999
 DOMAIN_MIN_LEVEL = 90
-GOJO_MOVE_MULTIPLIER = 7.35
-SUKUNA_MOVE_MULTIPLIER = 7.35
+GOJO_MOVE_MULTIPLIER = 1.35
+SUKUNA_MOVE_MULTIPLIER = 1.35
 # Explicit user-requested ultimate-domain display/effect value. This is only
 # used by validated Sukuna/Gojo PvE, practice-bot, and PvP domain moves.
 
@@ -114,7 +114,7 @@ CHARACTER_IMAGE_URLS = {
     22: os.getenv('CHARACTER_IMAGE_URL_MITSUKI_BAKUGO_PARALLEL', '').strip(),
     23: os.getenv('CHARACTER_IMAGE_URL_SUKUNA_S_VESSEL_ANCIENT', '').strip(),
     24: os.getenv('CHARACTER_IMAGE_URL_GETO_CURSED', '').strip(),
-    25: os.getenv('CHARACTER_IMAGE_URL_JOJO', '').strip(),
+    25: os.getenv('CHARACTER_IMAGE_URL_ESCANOR', '').strip(),
 }
 
 # Optional Telegram-compatible GIF URLs for signature Gojo/Sukuna moves.

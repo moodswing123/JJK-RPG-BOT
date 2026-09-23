@@ -733,11 +733,18 @@ class Database:
                 )
 
     def _migrate_battle_balance_and_new_content(self):
-        """Apply long-battle durability and add the requested content.
+        """Apply moderate battle balance and add the requested content.
 
         The migration is idempotent so existing deployments receive the same
         roster, prices, shop item, and HP balance as fresh deployments.
         """
+        original_character_hp = {
+            1: 120, 2: 100, 3: 90, 4: 200, 5: 210, 6: 180,
+            7: 140, 8: 150, 9: 130, 10: 145, 11: 110, 12: 85,
+            13: 130, 14: 160, 15: 150, 16: 155, 17: 150,
+            18: 80, 19: 70, 20: 145, 21: 95, 22: 120,
+            23: 220, 24: 185, 25: 650,
+        }
         escanor_attacks = json.dumps([
             {"num": 1, "name": "Divine Sword Escanor", "ce_cost": 40, "dmg_mult": 12.0,
              "description": "A devastating swing of Escanor's overwhelming power — 12.0x damage",
@@ -760,7 +767,7 @@ class Database:
                 defense=EXCLUDED.defense, speed=EXCLUDED.speed, max_hp=EXCLUDED.max_hp,
                 max_ce=EXCLUDED.max_ce, cost=EXCLUDED.cost, attacks=EXCLUDED.attacks""",
                 ('Escanor', 'Special Grade', 'Who decided that?', 'Sunshine', 500, 400, 300,
-                 10000, 500, 100000000, escanor_attacks))
+                 650, 500, 100000000, escanor_attacks))
             conn.execute("""INSERT INTO shop_items
                 (id,name,description,price,type,effect,image_url,use_description)
                 VALUES (18,%s,%s,%s,%s,%s,NULL,%s)
@@ -770,12 +777,17 @@ class Database:
                 ('Sacred Axe Rita', "Escanor's legendary divine axe. +100 ATK, +50 DEF", 25000000,
                  'weapon', json.dumps({'attack': 100, 'defense': 50}),
                  'Equip to gain +100 ATK and +50 DEF. The sacred axe of Escanor.'))
-            # Character skills are intentionally unrestricted, so increase
-            # vitality instead of weakening the requested high-power moves.
-            conn.execute("UPDATE characters SET max_hp=GREATEST(max_hp, attack * 40)")
+            # Restore the original moderate character HP values. The previous
+            # attack*40 experiment made ordinary battles excessively long.
+            for character_id, max_hp in original_character_hp.items():
+                conn.execute("UPDATE characters SET max_hp=%s WHERE id=%s", (max_hp, character_id))
             conn.execute("""UPDATE players p SET
-                max_hp=c.max_hp,
-                hp=LEAST(c.max_hp, GREATEST(1, ROUND(p.hp::numeric / NULLIF(p.max_hp, 0) * c.max_hp)::integer))
+                max_hp=c.max_hp + (GREATEST(0, p.level - 1) + COALESCE(p.post_cap_steps, 0)) * 10,
+                hp=LEAST(
+                    c.max_hp + (GREATEST(0, p.level - 1) + COALESCE(p.post_cap_steps, 0)) * 10,
+                    GREATEST(1, ROUND(p.hp::numeric / NULLIF(p.max_hp, 0) *
+                        (c.max_hp + (GREATEST(0, p.level - 1) + COALESCE(p.post_cap_steps, 0)) * 10))::integer)
+                )
                 FROM characters c WHERE p.character_id=c.id""")
 
     # ───────────────────────────────────────────────

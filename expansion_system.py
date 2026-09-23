@@ -3,6 +3,7 @@ import time
 
 
 GEAR_PRICES = {
+    "sacred axe rita": 25000000,
     "playful cloud": 500000,
     "split soul katana": 750000,
     "inverted spear of heaven": 1000000,

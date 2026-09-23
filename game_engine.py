@@ -8,7 +8,7 @@ from config import (
     MAX_LEVEL, DAMAGE_VARIANCE_MIN, DAMAGE_VARIANCE_MAX,
     CRIT_CHANCE, CRIT_MULTIPLIER, SUKUNA_DAMAGE_MULTIPLIER,
     SUKUNA_DEFENSE_PENETRATION, GOJO_DAMAGE_REDUCTION,
-    GOJO_DODGE_CHANCE, JOJO_CRIT_BONUS,
+    GOJO_DODGE_CHANCE,
 )
 
 
@@ -45,10 +45,6 @@ class GameEngine:
                     'damage_reduction': GOJO_DAMAGE_REDUCTION,
                     'crit_bonus': 0.0, 'dodge_chance': GOJO_DODGE_CHANCE,
                     'passive': 'Limitless'}
-        if cid == 25:
-            return {'damage_multiplier': 1.0, 'defense_penetration': 0.0,
-                    'damage_reduction': 0.0, 'crit_bonus': JOJO_CRIT_BONUS,
-                    'dodge_chance': 0.0, 'passive': 'Star Platinum Precision'}
         return {'damage_multiplier': 1.0, 'defense_penetration': 0.0,
                 'damage_reduction': 0.0, 'crit_bonus': 0.0,
                 'dodge_chance': 0.0, 'passive': None}
