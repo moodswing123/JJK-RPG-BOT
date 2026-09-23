@@ -168,21 +168,20 @@ async def _reply_battle_media(message, data: bytes, media_type: str):
 
 
 async def _send_configured_battle_media(message, url: str | None) -> bool:
-    """Send configured Catbox media, falling back from bytes to direct URL."""
+    """Send configured Catbox media exclusively through Telegram's video API."""
     if not url:
         return False
     downloaded_media = _download_battle_media(url)
     if downloaded_media:
-        data, media_type = downloaded_media
-        await _reply_battle_media(message, data, media_type)
+        data, _media_type = downloaded_media
+        await message.reply_video(
+            video=_media_upload(data, 'battle.mp4'),
+            filename='battle.mp4', supports_streaming=True
+        )
         return True
 
-    media_type = 'mp4' if '.mp4' in url.lower().split('?', 1)[0] else 'gif'
     try:
-        if media_type == 'mp4':
-            await message.reply_video(video=url, filename='battle.mp4', supports_streaming=True)
-        else:
-            await message.reply_animation(animation=url, filename='battle.gif')
+        await message.reply_video(video=url, filename='battle.mp4', supports_streaming=True)
         return True
     except Exception:
         logger.exception("Direct battle media URL could not be sent: %s", url)

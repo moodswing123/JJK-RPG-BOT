@@ -117,8 +117,8 @@ CHARACTER_IMAGE_URLS = {
     25: os.getenv('CHARACTER_IMAGE_URL_ESCANOR', '').strip(),
 }
 
-# Optional Telegram-compatible GIF URLs for signature Gojo/Sukuna moves.
-# Empty values fall back to the generated battle animation.
+# Optional public media URLs for signature Gojo/Sukuna moves.
+# Configured files are always sent to Telegram as videos.
 BATTLE_GIF_URLS = {
     'gojo_hollow_purple': os.getenv('BATTLE_GIF_URL_GOJO_HOLLOW_PURPLE', '').strip(),
     'gojo_domain': os.getenv('BATTLE_GIF_URL_GOJO_DOMAIN', '').strip(),
