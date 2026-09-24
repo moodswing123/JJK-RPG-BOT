@@ -1488,7 +1488,7 @@ async def _handle_pve_move(update, context, player, battle, move_input: str):
         level_up = f"\n🆙 **LEVEL UP! Now Level {updated['level']}!**" if updated['level'] > player['level'] else ""
         awakening_text = f"✨ {awakening}\n" if awakening else ""
 
-        await update.effective_message.reply_text(
+        victory_text = (
             f"🎉 **VICTORY!**\n\n"
             f"{action_text}\n\n"
             f"👹 *{spirit['name']}* has been exorcised!\n\n"
@@ -1498,9 +1498,15 @@ async def _handle_pve_move(update, context, player, battle, move_input: str):
             f"{awakening_text}\n"
             f"⚡ CE: {updated['cursed_energy']}/{updated['max_cursed_energy']} "
             f"[{_energy_bar(updated['cursed_energy'], updated['max_cursed_energy'])}]\n"
-            f"🔥 *Domain Expansion... of your wallet!*",
-            parse_mode='Markdown'
+            f"🔥 *Domain Expansion... of your wallet!*"
         )
+        try:
+            await update.effective_message.reply_text(victory_text, parse_mode='Markdown')
+        except Exception as exc:
+            # A custom move/spirit name may contain Markdown punctuation.
+            # Always deliver the victory result, even if formatting fails.
+            logger.warning("Markdown PvE victory message failed; retrying as plain text: %s", exc)
+            await update.effective_message.reply_text(victory_text.replace('*', ''))
         return
 
     # A faster spirit already acted before the player; do not attack twice.
