@@ -1653,15 +1653,21 @@ async def _handle_bot_battle_move(update, context, player, battle, move_input: s
         context.user_data.pop('bot_battle', None)
         updated = db.get_player(user.id)
         level_up = f"\n🆙 **LEVEL UP! Now Level {updated['level']}!**" if updated['level'] > player['level'] else ""
-        await update.effective_message.reply_text(
+        final_text = (
             f"🎉 **1v{battle['bot_waves']} BOT RUN COMPLETE!**\n\n"
             f"{action_text}\n"
             f"🤖 All {battle['bot_waves']} bots defeated!\n\n"
             f"💰 Total reward: ¥{format_yen(battle['bot_reward_yen'])}\n"
             f"⭐ Total XP: +{battle['bot_reward_xp']}{level_up}\n"
-            f"❤️ HP and ⚡ CE restored for the next fight.",
-            parse_mode='Markdown'
+            f"❤️ HP and ⚡ CE restored for the next fight."
         )
+        try:
+            await update.effective_message.reply_text(final_text, parse_mode='Markdown')
+        except Exception as exc:
+            # Custom move names can contain Markdown punctuation. Never lose
+            # the victory/result message because Telegram rejected formatting.
+            logger.warning("Markdown victory message failed; retrying as plain text: %s", exc)
+            await update.effective_message.reply_text(final_text.replace('*', ''))
         db.update_hp(user.id, updated['max_hp'])
         if updated['cursed_energy'] < updated['max_cursed_energy']:
             db.update_cursed_energy(user.id, updated['max_cursed_energy'] - updated['cursed_energy'])
