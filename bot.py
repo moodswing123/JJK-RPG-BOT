@@ -177,7 +177,32 @@ def _mark_ultimate_domain(player: dict, move: dict) -> dict:
     elif character_id == 5:
         move['damage_multiplier'] = round(float(move.get('damage_multiplier', move.get('dmg_mult', 1.0))) * SUKUNA_MOVE_MULTIPLIER, 2)
         move['dmg_mult'] = move['damage_multiplier']
+    elif character_id not in ELITE_CHARACTER_IDS and not _is_domain_move_name(name):
+        # Keep ordinary characters competitive; domain behavior is unchanged.
+        move['damage_multiplier'] = min(
+            3.5, float(move.get('damage_multiplier', move.get('dmg_mult', 1.0)))
+        )
+        move['dmg_mult'] = move['damage_multiplier']
     return move
+
+
+ELITE_CHARACTER_IDS = frozenset((4, 5, 23, 25))
+
+
+def _competitive_damage_cap(attacker: dict, defender: dict, move: dict, damage: int) -> int:
+    """Keep domains and elite matchups competitive without weakening normal fights."""
+    defender_max_hp = int(defender.get('max_hp') or defender.get('hp') or 0)
+    if defender_max_hp <= 1:
+        return max(1, int(damage))
+    move_name = str(move.get('name') or '').lower()
+    if _is_domain_move_name(move_name):
+        # Domains remain lethal by design, including the configured override.
+        return max(1, int(damage))
+    if (attacker.get('character_id') in ELITE_CHARACTER_IDS and
+            defender.get('character_id') in ELITE_CHARACTER_IDS):
+        # Elite-vs-elite moves remain dangerous but require several turns.
+        return min(int(damage), max(1, int(defender_max_hp * 0.45)))
+    return max(1, int(damage))
 
 
 def _combat_modifiers(attacker: dict, defender: dict, move: dict = None):
@@ -244,17 +269,19 @@ def _calculate_move_damage(attacker: dict, defender: dict, move: dict,
     """
     if str(move.get('name') or '').lower() == 'dismantle':
         if attacker.get('character_id') == 23:
-            return random.randint(1400, 2800)
+            return _competitive_damage_cap(attacker, defender, move, random.randint(1400, 2800))
         if attacker.get('character_id') == 5:
-            return random.randint(700, 1400)
+            return _competitive_damage_cap(attacker, defender, move, random.randint(700, 1400))
     damage_min = move.get('damage_min')
     damage_max = move.get('damage_max')
     if damage_min is not None and damage_max is not None:
-        return random.randint(int(damage_min), int(damage_max))
+        return _competitive_damage_cap(
+            attacker, defender, move, random.randint(int(damage_min), int(damage_max))
+        )
     attack_mod, defend_mod = _combat_modifiers(attacker, defender, move)
     is_domain = bool(move.get('ultimate_domain')) or _is_domain_move_name(move.get('name'))
     dmg_mult = move.get('damage_multiplier', move.get('dmg_mult', 1.0))
-    return game.calculate_damage(
+    damage = game.calculate_damage(
         int(attacker['attack'] * dmg_mult), defender['defense'],
         target_max_hp=target_max_hp,
         attacker_level=attacker.get('level', 1),
@@ -262,6 +289,7 @@ def _calculate_move_damage(attacker: dict, defender: dict, move: dict,
         attacker_modifiers=attack_mod,
         defender_modifiers=defend_mod,
     )
+    return _competitive_damage_cap(attacker, defender, move, damage)
 
 def _resolve_move(player: dict, move_input: str):
     """
