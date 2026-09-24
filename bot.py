@@ -618,6 +618,60 @@ async def reputation_command(update: Update, context: ContextTypes.DEFAULT_TYPE)
     await _expansion_reply(update, "📈 **Reputation**\n" + "\n".join(f"• {k}: {v}" for k, v in rep.items()) if rep else "No reputation recorded.")
 
 
+async def _gear_catalog_message(update, context, text, keyboard, image_url=None):
+    """Edit the existing gear page when possible; otherwise create and remember one."""
+    query = getattr(update, 'callback_query', None)
+    if query:
+        message_id = query.message.message_id
+        chat_id = query.message.chat_id
+    else:
+        message_id = context.user_data.get('gear_message_id')
+        chat_id = context.user_data.get('gear_message_chat_id')
+
+    if query:
+        try:
+            if getattr(query.message, 'photo', None):
+                await query.edit_message_caption(
+                    caption=_safe_telegram_caption(text), reply_markup=keyboard, parse_mode='Markdown'
+                )
+            else:
+                await query.edit_message_text(text, reply_markup=keyboard, parse_mode='Markdown')
+            context.user_data['gear_message_id'] = query.message.message_id
+            context.user_data['gear_message_chat_id'] = query.message.chat_id
+            return
+        except Exception as exc:
+            logger.debug('Gear page edit failed; sending replacement: %s', exc)
+    elif message_id and chat_id:
+        try:
+            await context.bot.edit_message_text(
+                chat_id=chat_id, message_id=message_id,
+                text=text, reply_markup=keyboard, parse_mode='Markdown'
+            )
+            return
+        except Exception:
+            try:
+                await context.bot.edit_message_caption(
+                    chat_id=chat_id, message_id=message_id,
+                    caption=_safe_telegram_caption(text), reply_markup=keyboard, parse_mode='Markdown'
+                )
+                return
+            except Exception:
+                logger.debug('Stored gear catalog message could not be edited; sending replacement.')
+
+    if image_url:
+        try:
+            sent = await update.effective_message.reply_photo(
+                photo=image_url, caption=_safe_telegram_caption(text),
+                reply_markup=keyboard, parse_mode='Markdown'
+            )
+        except Exception:
+            logger.warning('Configured gear image could not be sent: %s', image_url, exc_info=True)
+            sent = await update.effective_message.reply_text(text, reply_markup=keyboard, parse_mode='Markdown')
+    else:
+        sent = await update.effective_message.reply_text(text, reply_markup=keyboard, parse_mode='Markdown')
+    context.user_data['gear_message_id'] = sent.message_id
+    context.user_data['gear_message_chat_id'] = update.effective_chat.id
+
 async def gear_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user_id = update.effective_user.id
     catalog = WEAPON_DISPLAY + ARMOR_DISPLAY
@@ -654,21 +708,7 @@ async def gear_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         keyboard = InlineKeyboardMarkup([nav])
         image_url = _gear_image_url(name)
-        if image_url:
-            try:
-                await update.effective_message.reply_photo(
-                    photo=image_url, caption=_safe_telegram_caption(catalog_text),
-                    reply_markup=keyboard, parse_mode='Markdown'
-                )
-            except Exception:
-                logger.warning("Configured gear image could not be sent: %s", image_url, exc_info=True)
-                await update.effective_message.reply_text(
-                    catalog_text, reply_markup=keyboard, parse_mode='Markdown'
-                )
-        else:
-            await update.effective_message.reply_text(
-                catalog_text, reply_markup=keyboard, parse_mode='Markdown'
-            )
+        await _gear_catalog_message(update, context, catalog_text, keyboard, image_url)
         return
     action = context.args[0].lower()
     name = " ".join(context.args[1:])
