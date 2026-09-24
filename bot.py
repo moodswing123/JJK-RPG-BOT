@@ -10,9 +10,11 @@ import random
 import json
 import os
 import re
+import io
 import signal
 import sys
 import time
+import requests
 from datetime import datetime
 from typing import Optional
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup, InputMediaPhoto
@@ -94,8 +96,28 @@ def _character_image_source(character: dict, player: dict = None, shop: bool = F
 
 def _gear_image_url(name: str) -> str | None:
     key = re.sub(r'[^a-z0-9]+', '_', str(name or '').lower()).strip('_')
-    url = GEAR_IMAGE_URLS.get(key)
-    return url or None
+    url = GEAR_IMAGE_URLS.get(key) or os.getenv(f'GEAR_IMAGE_{key.upper()}', '')
+    url = str(url or '').strip().strip('"\'')
+    if not url.lower().startswith(('http://', 'https://')):
+        logger.warning('No valid gear image URL configured for %s', name)
+        return None
+    return url
+
+
+def _download_gear_image(url: str):
+    """Download a public gear image so Telegram does not need to fetch Catbox."""
+    response = requests.get(
+        url,
+        timeout=15,
+        headers={'User-Agent': 'JJK-RPG-BOT/1.0'},
+    )
+    response.raise_for_status()
+    content_type = response.headers.get('content-type', '').lower()
+    if not content_type.startswith('image/'):
+        raise ValueError(f'URL returned {content_type or "unknown content type"}, not an image')
+    if len(response.content) > 10 * 1024 * 1024:
+        raise ValueError('image is larger than Telegram upload fallback limit')
+    return io.BytesIO(response.content)
 
 
 def _resolve_admin_player(update: Update, raw: str):
@@ -666,7 +688,16 @@ async def _gear_catalog_message(update, context, text, keyboard, image_url=None)
             )
         except Exception:
             logger.warning('Configured gear image could not be sent: %s', image_url, exc_info=True)
-            sent = await update.effective_message.reply_text(text, reply_markup=keyboard, parse_mode='Markdown')
+            try:
+                image_file = await asyncio.to_thread(_download_gear_image, image_url)
+                image_file.name = 'gear.jpg'
+                sent = await update.effective_message.reply_photo(
+                    photo=image_file, caption=_safe_telegram_caption(text),
+                    reply_markup=keyboard, parse_mode='Markdown'
+                )
+            except Exception:
+                logger.warning('Downloaded gear image fallback also failed: %s', image_url, exc_info=True)
+                sent = await update.effective_message.reply_text(text, reply_markup=keyboard, parse_mode='Markdown')
     else:
         sent = await update.effective_message.reply_text(text, reply_markup=keyboard, parse_mode='Markdown')
     context.user_data['gear_message_id'] = sent.message_id
