@@ -7,7 +7,10 @@ using PIL with JJK-themed dark cursed energy aesthetic.
 from PIL import Image, ImageDraw, ImageFont, ImageFilter, ImageOps
 import io
 import math
+import os
 import random
+import re
+from pathlib import Path
 from urllib.request import Request, urlopen
 from typing import Dict, Tuple, Optional, List
 
@@ -523,41 +526,113 @@ class ImageGenerator:
     def generate_pvp_battle_display(self, player1: Dict, player2: Dict,
                                     char1: Optional[Dict], char2: Optional[Dict],
                                     turn: int = 1) -> io.BytesIO:
-        """Battle card showing both fighters."""
-        img = Image.new('RGB', (self.battle_width, self.battle_height), self.colors['bg'])
+        """Render the supplied JJK battle HUD with live fighter information."""
+        template_path = Path(__file__).resolve().parent / 'assets' / 'jjk_battle_template.jpg'
+        try:
+            img = Image.open(template_path).convert('RGB')
+        except Exception:
+            img = Image.new('RGB', (1280, 739), self.colors['bg'])
         draw = ImageDraw.Draw(img)
         w, h = self.battle_width, self.battle_height
 
-        # Background
-        theme1 = _theme(char1) if char1 else CHARACTER_THEMES['default']
-        theme2 = _theme(char2) if char2 else CHARACTER_THEMES['default']
-        self._draw_hex_pattern(draw, 0, 0, w//2, h, theme1['primary'], 0.05)
-        self._draw_hex_pattern(draw, w//2, 0, w//2, h, theme2['primary'], 0.05)
+        # The source template is 1280x739; keep its exact HUD coordinates.
+        self._draw_template_fighter(img, draw, player1, char1, side='left')
+        self._draw_template_fighter(img, draw, player2, char2, side='right')
+        draw.rectangle((550, 100, 730, 128), fill=(28, 14, 40))
+        draw.text((640, 114), f"TURN {int(turn):02d}", fill=(245, 245, 255),
+                  anchor='mm', font=self._get_font(22, bold=True),
+                  stroke_width=2, stroke_fill=(20, 10, 40))
 
-        # Title bar
-        self._draw_rounded_rect(draw, 4, 4, w-4, 46,
-                                 fill=self.colors['card'],
-                                 outline=self.colors['text_gold'], radius=10, width=2)
-        draw.text((w//2, 25), f"⚔️  ROUND {turn}  ⚔️",
-                  fill=self.colors['text_gold'], anchor='mm',
-                  font=self._get_font(20, bold=True))
-
-        # P1 card (left)
-        self._draw_battle_card(draw, 8, 54, w//2 - 12, h - 10, player1, char1, theme1)
-
-        # VS
-        draw.text((w//2, h//2), "VS", fill=self.colors['text_gold'],
-                  anchor='mm', font=self._get_font(32, bold=True))
-        draw.line([(w//2, 54), (w//2, h-10)],
-                  fill=self.colors['text_gold'], width=1)
-
-        # P2 card (right)
-        self._draw_battle_card(draw, w//2 + 4, 54, w - 8, h - 10, player2, char2, theme2)
+        # Fill the template's log/action/current-turn boxes with useful state.
+        left_name = (char1 or {}).get('name', 'Player')
+        right_name = (char2 or {}).get('name', 'Opponent')
+        log_lines = [
+            f"TURN {int(turn):02d} — BATTLE READY",
+            f"{self._short_name(player1, left_name)} vs {self._short_name(player2, right_name)}",
+            f"HP {player1.get('hp', 0)}/{player1.get('max_hp', 0)}  |  {player2.get('hp', 0)}/{player2.get('max_hp', 0)}",
+            "Choose a move with /a <number>",
+        ]
+        self._draw_template_text(draw, (28, 548, 370, 672), log_lines, (95, 205, 255))
+        self._draw_template_text(draw, (950, 655, 1248, 720),
+                                 [f"ROUND {int(turn):02d}", "Awaiting move...", "/a <move>  |  /flee"],
+                                 (255, 210, 230), size=14, line_gap=17)
 
         buf = io.BytesIO()
         img.save(buf, format='PNG')
         buf.seek(0)
         return buf
+
+    def _short_name(self, player: Dict, character_name: str) -> str:
+        name = str(player.get('display_name') or character_name or 'Fighter')
+        return name[:18]
+
+    def _draw_template_text(self, draw, box, lines, color, size=13, line_gap=19):
+        left, top, right, bottom = box
+        font = self._get_font(size, bold=True)
+        y = top
+        for line in lines:
+            text = str(line)
+            while draw.textbbox((0, 0), text, font=font)[2] > right - left and len(text) > 8:
+                text = text[:-4].rstrip() + '…'
+            draw.text((left, y), text, fill=color, font=font,
+                      stroke_width=1, stroke_fill=(8, 8, 20))
+            y += line_gap
+            if y > bottom:
+                break
+
+    def _template_character_url(self, character: Optional[Dict]) -> Optional[str]:
+        if not character:
+            return None
+        url = character.get('image_url')
+        key = re.sub(r'[^a-z0-9]+', '_', str(character.get('name', '')).lower()).strip('_')
+        if not url and key:
+            env_key = f"CHARACTER_IMAGE_URL_{key.upper()}"
+            url = os.getenv(env_key, '')
+        return url if str(url or '').lower().startswith(('http://', 'https://')) else None
+
+    def _draw_template_fighter(self, img, draw, player: Dict, character: Optional[Dict], side: str):
+        left = side == 'left'
+        panel = (28, 174, 244, 487) if left else (1036, 174, 1252, 487)
+        primary = (35, 175, 255) if left else (235, 45, 90)
+        # Cover only the marked portrait well, preserving the template frame.
+        url = self._template_character_url(character)
+        if url and self._paste_remote_portrait(img, url, panel):
+            pass
+        else:
+            portrait = Image.new('RGB', (panel[2] - panel[0], panel[3] - panel[1]), (10, 18, 35) if left else (35, 10, 25))
+            portrait_draw = ImageDraw.Draw(portrait)
+            self._character_portrait(portrait_draw, 0, 0, portrait.width, portrait.height,
+                                     character or {'name': '?', 'grade': player.get('rank', 'Grade 4')})
+            img.paste(portrait, (panel[0], panel[1]))
+
+        name_x = 180 if left else 1100
+        align = 'lm' if left else 'lm'
+        char_name = (character or {}).get('name', 'Unknown')
+        display = str(player.get('display_name') or ('PLAYER' if left else 'OPPONENT'))[:18]
+        draw.text((name_x, 48), display, fill=(230, 245, 255) if left else (255, 220, 235),
+                  anchor=align, font=self._get_font(13, bold=True), stroke_width=1, stroke_fill=(10, 8, 25))
+        draw.text((name_x, 158), f"{char_name[:18]}  |  Lv. {player.get('level', 1)}",
+                  fill=primary, anchor='mm', font=self._get_font(11, bold=True),
+                  stroke_width=1, stroke_fill=(8, 8, 20))
+        x = 128 if left else 1065
+        bar_w = 255 if left else 165
+        value_x = 414 if left else 1230
+        self._template_bar(draw, x, 82, bar_w, player.get('hp', 0), player.get('max_hp', 1), (40, 220, 240) if left else (245, 55, 110))
+        self._template_bar(draw, x, 111, bar_w, player.get('cursed_energy', 0), player.get('max_cursed_energy', 1), (65, 70, 235))
+        draw.text((value_x, 84), f"{player.get('hp', 0)}/{player.get('max_hp', 0)}", fill=(245, 245, 255),
+                  anchor='rm', font=self._get_font(10, bold=True), stroke_width=1, stroke_fill=(8, 8, 20))
+        draw.text((value_x, 113), f"{player.get('cursed_energy', 0)}/{player.get('max_cursed_energy', 0)}", fill=(245, 245, 255),
+                  anchor='rm', font=self._get_font(10, bold=True), stroke_width=1, stroke_fill=(8, 8, 20))
+        draw.text((value_x, 145), str(player.get('speed', 0)), fill=(245, 245, 255),
+                  anchor='rm', font=self._get_font(10, bold=True), stroke_width=1, stroke_fill=(8, 8, 20))
+        self._draw_template_text(draw, (panel[0] + 12, panel[1] + 12, panel[2] - 8, panel[1] + 52),
+                                 [f"ATK {player.get('attack', 0)}  DEF {player.get('defense', 0)}"], primary, size=12)
+
+    def _template_bar(self, draw, x, y, width, value, maximum, color):
+        maximum = max(1, int(maximum or 1))
+        ratio = max(0.0, min(1.0, float(value or 0) / maximum))
+        draw.rounded_rectangle((x, y, x + width, y + 12), radius=5, fill=(25, 20, 55), outline=(95, 95, 150), width=1)
+        draw.rounded_rectangle((x + 2, y + 2, x + max(2, int((width - 4) * ratio)), y + 10), radius=4, fill=color)
 
     def _draw_battle_card(self, draw, x1, y1, x2, y2, player, char, theme):
         gc = self.grade_colors.get(player.get('rank', 'Grade 4'),
