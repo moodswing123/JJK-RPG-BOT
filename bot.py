@@ -652,7 +652,14 @@ async def _gear_catalog_message(update, context, text, keyboard, image_url=None)
 
     if query:
         try:
-            if getattr(query.message, 'photo', None):
+            if image_url:
+                await query.edit_message_media(
+                    media=InputMediaPhoto(
+                        media=image_url, caption=_safe_telegram_caption(text), parse_mode='Markdown'
+                    ),
+                    reply_markup=keyboard,
+                )
+            elif getattr(query.message, 'photo', None):
                 await query.edit_message_caption(
                     caption=_safe_telegram_caption(text), reply_markup=keyboard, parse_mode='Markdown'
                 )
@@ -662,15 +669,53 @@ async def _gear_catalog_message(update, context, text, keyboard, image_url=None)
             context.user_data['gear_message_chat_id'] = query.message.chat_id
             return
         except Exception as exc:
-            logger.debug('Gear page edit failed; sending replacement: %s', exc)
+            logger.debug('Gear page media edit failed; trying downloaded image: %s', exc)
+            if image_url:
+                try:
+                    image_file = await asyncio.to_thread(_download_gear_image, image_url)
+                    image_file.name = 'gear.jpg'
+                    await query.edit_message_media(
+                        media=InputMediaPhoto(
+                            media=image_file, caption=_safe_telegram_caption(text), parse_mode='Markdown'
+                        ),
+                        reply_markup=keyboard,
+                    )
+                    context.user_data['gear_message_id'] = query.message.message_id
+                    context.user_data['gear_message_chat_id'] = query.message.chat_id
+                    return
+                except Exception:
+                    logger.warning('Gear page media replacement failed: %s', image_url, exc_info=True)
     elif message_id and chat_id:
         try:
+            if image_url:
+                await context.bot.edit_message_media(
+                    chat_id=chat_id, message_id=message_id,
+                    media=InputMediaPhoto(
+                        media=image_url, caption=_safe_telegram_caption(text), parse_mode='Markdown'
+                    ),
+                    reply_markup=keyboard,
+                )
+                return
             await context.bot.edit_message_text(
                 chat_id=chat_id, message_id=message_id,
                 text=text, reply_markup=keyboard, parse_mode='Markdown'
             )
             return
         except Exception:
+            if image_url:
+                try:
+                    image_file = await asyncio.to_thread(_download_gear_image, image_url)
+                    image_file.name = 'gear.jpg'
+                    await context.bot.edit_message_media(
+                        chat_id=chat_id, message_id=message_id,
+                        media=InputMediaPhoto(
+                            media=image_file, caption=_safe_telegram_caption(text), parse_mode='Markdown'
+                        ),
+                        reply_markup=keyboard,
+                    )
+                    return
+                except Exception:
+                    logger.warning('Stored gear media replacement failed: %s', image_url, exc_info=True)
             try:
                 await context.bot.edit_message_caption(
                     chat_id=chat_id, message_id=message_id,
