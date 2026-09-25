@@ -54,7 +54,8 @@ if hasattr(db, 'get_admin_ids'):
 game = GameEngine(db)
 image_gen = ImageGenerator()
 expansion = ExpansionSystem(db)
-battle_command, flee_command = build_battle_commands(db, game, format_yen)
+battle_command, flee_command = build_battle_commands(db, game, format_yen, image_gen)
+PVP_HUD_MESSAGES = {}
 
 # ═══════════════════════════════════════════════════════════════
 # HELPERS
@@ -88,6 +89,26 @@ def _safe_telegram_caption(text: str) -> str:
         return text
     plain = re.sub(r"[*_`~\[\]()\\]", "", text)
     return plain[:TELEGRAM_CAPTION_LIMIT - 2].rstrip() + "…"
+
+
+async def _refresh_hud(context, message_ref, player1, player2, char1, char2, turn):
+    """Replace one persistent battle photo with the current round's HUD."""
+    if not message_ref:
+        return False
+    try:
+        image = image_gen.generate_pvp_battle_display(player1, player2, char1, char2, turn=turn)
+        await context.bot.edit_message_media(
+            chat_id=message_ref['chat_id'], message_id=message_ref['message_id'],
+            media=InputMediaPhoto(
+                media=image,
+                caption=f"⚔️ ROUND {int(turn)} — HUD UPDATED\nUse /a <move> to continue or /flee to retreat.",
+            ),
+            reply_markup=None,
+        )
+        return True
+    except Exception as exc:
+        logger.debug('Battle HUD refresh failed: %s', exc)
+        return False
 
 
 def _character_image_source(character: dict, player: dict = None, shop: bool = False):
@@ -1560,6 +1581,12 @@ async def _handle_pve_move(update, context, player, battle, move_input: str):
         battle['player_hp'] = max(0, battle['player_hp'] - opening_damage)
         initiative_text = f"⚡ Spirit acted first for **{opening_damage}** damage.\n"
         if battle['player_hp'] <= 0:
+            await _refresh_hud(
+                context, battle.get('hud_message'),
+                dict(player, hp=0), dict(spirit, hp=battle['spirit_hp']),
+                db.get_character(player.get('character_id')),
+                {'name': spirit['name'], 'grade': spirit['grade']}, battle.get('turn', 1)
+            )
             db.update_hp(user.id, 0)
             context.user_data.pop('pve_battle', None)
             await update.effective_message.reply_text(
@@ -1593,6 +1620,12 @@ async def _handle_pve_move(update, context, player, battle, move_input: str):
 
     # Spirit defeated
     if battle['spirit_hp'] <= 0:
+        await _refresh_hud(
+            context, battle.get('hud_message'),
+            dict(player, hp=battle['player_hp'], cursed_energy=player.get('cursed_energy', 0)),
+            dict(spirit, hp=0), db.get_character(player.get('character_id')),
+            {'name': spirit['name'], 'grade': spirit['grade']}, battle.get('turn', 1)
+        )
         battle_yen = _battle_yen(spirit['reward'])
         db.add_yen(user.id, battle_yen)
         db.add_xp(user.id, spirit['xp'])
@@ -1635,6 +1668,12 @@ async def _handle_pve_move(update, context, player, battle, move_input: str):
     # A faster spirit already acted before the player; do not attack twice.
     if battle.get('initiative') == 'spirit':
         battle['turn'] += 1
+        await _refresh_hud(
+            context, battle.get('hud_message'),
+            dict(player, hp=battle['player_hp'], cursed_energy=player.get('cursed_energy', 0)),
+            dict(spirit, hp=battle['spirit_hp']), db.get_character(player.get('character_id')),
+            {'name': spirit['name'], 'grade': spirit['grade']}, battle['turn']
+        )
         await update.effective_message.reply_text(
             f"⚔️ **TURN {battle['turn']}**\n\n{initiative_text}{action_text}\n"
             f"❤️ Your HP: {battle['player_hp']}/{player['max_hp']} [{_energy_bar(battle['player_hp'], player['max_hp'])}]\n"
@@ -1653,6 +1692,12 @@ async def _handle_pve_move(update, context, player, battle, move_input: str):
     battle['turn'] += 1
 
     if battle['player_hp'] <= 0:
+        await _refresh_hud(
+            context, battle.get('hud_message'),
+            dict(player, hp=0, cursed_energy=player.get('cursed_energy', 0)),
+            dict(spirit, hp=battle['spirit_hp']), db.get_character(player.get('character_id')),
+            {'name': spirit['name'], 'grade': spirit['grade']}, battle['turn']
+        )
         db.update_hp(user.id, 0)
         awakening = expansion.awaken_from_trigger(user.id, "near_death")
         awakening_text = f"✨ {awakening}\n" if awakening else ""
@@ -1668,6 +1713,12 @@ async def _handle_pve_move(update, context, player, battle, move_input: str):
         return
 
     refreshed = db.get_player(user.id)
+    await _refresh_hud(
+        context, battle.get('hud_message'),
+        dict(player, hp=battle['player_hp'], cursed_energy=refreshed.get('cursed_energy', 0)),
+        dict(spirit, hp=battle['spirit_hp']), db.get_character(player.get('character_id')),
+        {'name': spirit['name'], 'grade': spirit['grade']}, battle['turn']
+    )
     await update.effective_message.reply_text(
         f"⚔️ **TURN {battle['turn']}**\n\n"
         f"{action_text}\n"
@@ -1762,6 +1813,12 @@ async def _handle_bot_battle_move(update, context, player, battle, move_input: s
                 'initiative': 'bot' if next_bot['speed'] > player['speed'] else 'player',
                 'started_at': time.time(),
             })
+            await _refresh_hud(
+                context, battle.get('hud_message'),
+                dict(player, hp=player['max_hp'], cursed_energy=player['cursed_energy']),
+                dict(next_bot, hp=next_bot['max_hp']),
+                db.get_character(player.get('character_id')), battle['bot_char'], 1
+            )
             await update.effective_message.reply_text(
                 f"🎉 **BOT {battle['bot_wave'] - 1} DEFEATED!**\n\n"
                 f"{action_text}\n"
@@ -1775,6 +1832,12 @@ async def _handle_bot_battle_move(update, context, player, battle, move_input: s
             return
 
         # Only a completed 1vN run is paid out. Losing or fleeing earlier pays zero.
+        await _refresh_hud(
+            context, battle.get('hud_message'),
+            dict(player, hp=battle['player_hp'], cursed_energy=player.get('cursed_energy', 0)),
+            dict(bot_player, hp=battle['bot_hp']),
+            db.get_character(player.get('character_id')), battle.get('bot_char'), battle.get('turn', 1)
+        )
         db.add_yen(user.id, battle['bot_reward_yen'])
         db.add_xp(user.id, battle['bot_reward_xp'])
         for _ in range(battle['bot_defeats']):
@@ -1828,6 +1891,12 @@ async def _handle_bot_battle_move(update, context, player, battle, move_input: s
     battle['turn'] += 1
 
     if battle['player_hp'] <= 0:
+        await _refresh_hud(
+            context, battle.get('hud_message'),
+            dict(player, hp=0, cursed_energy=player.get('cursed_energy', 0)),
+            dict(bot_player, hp=battle['bot_hp']),
+            db.get_character(player.get('character_id')), battle.get('bot_char'), battle.get('turn', 1)
+        )
         db.update_hp(user.id, 0)
         db.add_loss(user.id)
         context.user_data.pop('bot_battle', None)
@@ -1840,6 +1909,12 @@ async def _handle_bot_battle_move(update, context, player, battle, move_input: s
         return
 
     refreshed = db.get_player(user.id)
+    await _refresh_hud(
+        context, battle.get('hud_message'),
+        dict(player, hp=battle['player_hp'], cursed_energy=refreshed.get('cursed_energy', 0)),
+        dict(bot_player, hp=battle['bot_hp']),
+        db.get_character(player.get('character_id')), battle.get('bot_char'), battle.get('turn', 1)
+    )
     await update.effective_message.reply_text(
         f"⚔️ **BOT BATTLE — Turn {battle['turn']}**\n\n"
         f"{action_text}\n{bot_text}\n\n"
@@ -1995,7 +2070,14 @@ async def _resolve_pvp_round(update, context, battle, p1, p2, p1_tag, p2_tag):
     p2_dead = p2_hp <= 0
 
     if p1_dead or p2_dead:
+        hud_p1 = dict(p1, hp=p1_hp, cursed_energy=p1_ce)
+        hud_p2 = dict(p2, hp=p2_hp, cursed_energy=p2_ce)
+        await _refresh_hud(
+            context, PVP_HUD_MESSAGES.get(battle_id), hud_p1, hud_p2,
+            db.get_character(hud_p1.get('character_id')), db.get_character(hud_p2.get('character_id')), rnd
+        )
         db.finish_pvp_battle(battle_id)
+        PVP_HUD_MESSAGES.pop(battle_id, None)
 
         if p1_dead and p2_dead:
             winner_tag = "— Draw —"
@@ -2047,6 +2129,12 @@ async def _resolve_pvp_round(update, context, battle, p1, p2, p1_tag, p2_tag):
     # Next round
     next_battle = db.advance_pvp_round(battle_id, p1_hp, p2_hp, p1_ce, p2_ce)
     next_rnd = next_battle['round'] if next_battle else rnd + 1
+    hud_p1 = dict(p1, hp=p1_hp, cursed_energy=p1_ce)
+    hud_p2 = dict(p2, hp=p2_hp, cursed_energy=p2_ce)
+    await _refresh_hud(
+        context, PVP_HUD_MESSAGES.get(battle_id), hud_p1, hud_p2,
+        db.get_character(hud_p1.get('character_id')), db.get_character(hud_p2.get('character_id')), next_rnd
+    )
     p1_spd = p1.get('speed', 10)
     p2_spd = p2.get('speed', 10)
     first_tag = p1_tag if p1_spd >= p2_spd else p2_tag
@@ -2334,7 +2422,11 @@ async def pvp_bot_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     try:
         img = image_gen.generate_pvp_battle_display(player, bot_player, player_char, bot_char, turn=1)
-        await update.effective_message.reply_photo(photo=img, caption=_safe_telegram_caption(text), parse_mode='Markdown')
+        sent = await update.effective_message.reply_photo(photo=img, caption=_safe_telegram_caption(text), parse_mode='Markdown')
+        context.user_data['bot_battle']['hud_message'] = {
+            'chat_id': update.effective_chat.id,
+            'message_id': sent.message_id,
+        }
     except Exception as e:
         logger.error(f"Bot battle image error: {e}")
         await update.effective_message.reply_text(text, parse_mode='Markdown')
@@ -4318,7 +4410,7 @@ async def handle_pvp_accept(update: Update, context: ContextTypes.DEFAULT_TYPE,
                   if first['user_id'] == challenger_id
                   else f"@{challenger.get('username') or challenger['display_name']}")
 
-    db.create_pvp_battle(
+    battle_id = db.create_pvp_battle(
         chat_id=chat.id,
         player1_id=challenger_id,
         player2_id=opponent_id,
@@ -4353,6 +4445,10 @@ async def handle_pvp_accept(update: Update, context: ContextTypes.DEFAULT_TYPE,
             media=InputMediaPhoto(media=img, caption=_safe_telegram_caption(battle_text), parse_mode='Markdown'),
             reply_markup=None
         )
+        PVP_HUD_MESSAGES[battle_id] = {
+            'chat_id': chat.id,
+            'message_id': query.message.message_id,
+        }
     except Exception:
         try:
             await query.edit_message_caption(caption=_safe_telegram_caption(battle_text), parse_mode='Markdown', reply_markup=None)
