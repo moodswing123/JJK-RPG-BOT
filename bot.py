@@ -2226,12 +2226,20 @@ def _build_bot_opponent(player: dict, wave: int, strong: bool = False) -> dict:
     scale = 1.2 ** max(0, wave - 1)
     if strong:
         scale *= BOT_STRONG_MULTIPLIER
+    player_character_id = player.get('character_id')
+    if player_character_id in ELITE_CHARACTER_IDS:
+        # Practice battles pair an elite player with a different elite rival.
+        # This is deliberately limited to /ch bot; PvP uses real player data.
+        elite_rivals = [cid for cid in ELITE_CHARACTER_IDS if cid != player_character_id]
+        bot_character_id = random.choice(elite_rivals)
+    else:
+        bot_character_id = 1
     bot_max_hp = max(1, int(min(player['max_hp'], player['max_hp'] * .80) * scale))
     return {
         'user_id': -wave,
         'display_name': f'🤖 Bot Opponent {wave}',
         'username': f'bot_{wave}',
-        'character_id': 1,
+        'character_id': bot_character_id,
         'level': player['level'],
         'rank': player['rank'],
         'hp': bot_max_hp,
