@@ -69,6 +69,8 @@ BOT_CE_MULTIPLIER = 0.80
 BOT_DAMAGE_MULTIPLIER = 0.80
 BOT_WIN_RATE = float(os.getenv('BOT_WIN_RATE', '0.12'))
 BOT_STRONG_MULTIPLIER = float(os.getenv('BOT_STRONG_MULTIPLIER', '1.50'))
+# Battle yen payouts are intentionally reduced by 40%; XP is unchanged.
+BATTLE_YEN_MULTIPLIER = float(os.getenv('BATTLE_YEN_MULTIPLIER', '0.60'))
 DAMAGE_VARIANCE_MIN = 0.90
 DAMAGE_VARIANCE_MAX = 1.10
 CRIT_CHANCE = 0.05

@@ -26,6 +26,7 @@ from config import (BOT_TOKEN, OWNER_ID, ADMIN_IDS, MAX_LEVEL,
                     BOT_ATTACK_MULTIPLIER, BOT_DEFENSE_MULTIPLIER,
                     BOT_SPEED_MULTIPLIER, BOT_CE_MULTIPLIER,
                     BOT_DAMAGE_MULTIPLIER, BOT_WIN_RATE, BOT_STRONG_MULTIPLIER,
+                    BATTLE_YEN_MULTIPLIER,
                     ULTIMATE_DOMAIN_DAMAGE,
                     DOMAIN_MIN_LEVEL, GOJO_MOVE_MULTIPLIER, SUKUNA_MOVE_MULTIPLIER,
                     CHARACTER_IMAGE_URLS, GEAR_IMAGE_URLS,
@@ -65,6 +66,11 @@ def _energy_bar(current: int, maximum: int, length: int = 15) -> str:
         return "░" * length
     filled = max(0, min(length, int(round(current / maximum * length))))
     return "█" * filled + "░" * (length - filled)
+
+
+def _battle_yen(amount: int) -> int:
+    """Apply the battle-only yen reduction; XP and other rewards are unchanged."""
+    return max(1, int(int(amount) * BATTLE_YEN_MULTIPLIER))
 
 
 TELEGRAM_CAPTION_LIMIT = 1024
@@ -1587,11 +1593,12 @@ async def _handle_pve_move(update, context, player, battle, move_input: str):
 
     # Spirit defeated
     if battle['spirit_hp'] <= 0:
-        db.add_yen(user.id, spirit['reward'])
+        battle_yen = _battle_yen(spirit['reward'])
+        db.add_yen(user.id, battle_yen)
         db.add_xp(user.id, spirit['xp'])
         expansion.record_battle_win(user.id)
         db.update_mission_progress(user.id, 'battle_wins')
-        db.update_mission_progress(user.id, 'yen_earned', spirit['reward'])
+        db.update_mission_progress(user.id, 'yen_earned', battle_yen)
         material, material_amount = expansion.award_battle_loot(user.id, spirit['grade'])
         awakening = expansion.awaken_from_trigger(
             user.id, "boss_defeat" if "Special" in spirit["grade"] else "quest"
@@ -1608,7 +1615,7 @@ async def _handle_pve_move(update, context, player, battle, move_input: str):
             f"🎉 **VICTORY!**\n\n"
             f"{action_text}\n\n"
             f"👹 *{spirit['name']}* has been exorcised!\n\n"
-            f"💰 **Reward:** ¥{format_yen(spirit['reward'])}\n"
+            f"💰 **Reward:** ¥{format_yen(battle_yen)}\n"
             f"⭐ **XP:** +{spirit['xp']}{level_up}\n"
             f"🧱 **Material:** {material} ×{material_amount}\n"
             f"{awakening_text}\n"
@@ -1727,8 +1734,9 @@ async def _handle_bot_battle_move(update, context, player, battle, move_input: s
         battle['bot_hp'] -= damage
 
     if battle['bot_hp'] <= 0:
-        reward = max(2000, int(4000 * (player['level'] / 10)))
-        xp_gain = int(reward * 0.5)
+        base_reward = max(2000, int(4000 * (player['level'] / 10)))
+        reward = _battle_yen(base_reward)
+        xp_gain = int(base_reward * 0.5)
         battle['bot_reward_yen'] = battle.get('bot_reward_yen', 0) + reward
         battle['bot_reward_xp'] = battle.get('bot_reward_xp', 0) + xp_gain
         battle['bot_defeats'] = battle.get('bot_defeats', 0) + 1
@@ -2003,7 +2011,7 @@ async def _resolve_pvp_round(update, context, battle, p1, p2, p1_tag, p2_tag):
                     else battle['player1_id'])
 
         xp_gain = max(50, int((p1['level'] + p2['level']) * 15))
-        yen_gain = max(500, int((p1['level'] + p2['level']) * 50))
+        yen_gain = _battle_yen(max(500, int((p1['level'] + p2['level']) * 50)))
 
         if winner_id:
             db.add_yen(winner_id, yen_gain)
