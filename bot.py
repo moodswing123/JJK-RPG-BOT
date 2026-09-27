@@ -298,6 +298,12 @@ def _non_domain_attacks(character: dict | None) -> list:
             if not _is_domain_move_name(attack.get('name'))]
 
 
+def _technique_matches_character(technique: dict, character_id: int | None) -> bool:
+    """Treat legacy character_id=1 techniques as the shared learnable pool."""
+    owner_id = technique.get('character_id')
+    return owner_id in (None, 1, character_id)
+
+
 def _domain_gate(player: dict) -> tuple[bool, str]:
     """Every domain path requires level 90 and Refinement 1 (500 wins)."""
     level = int(player.get('level', 1) or 1)
@@ -2780,7 +2786,7 @@ async def learn_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not context.args:
         available = []
         for technique in db.get_all_techniques():
-            if technique.get('character_id') not in (None, player.get('character_id')):
+            if not _technique_matches_character(technique, player.get('character_id')):
                 continue
             required = int(technique.get('level_required') or 1)
             if player.get('level', 1) >= required:
@@ -2812,6 +2818,61 @@ async def learn_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 except Exception:
                     pass
 
+    if skill_item and skill_item['name'].lower() == 'ancient scroll collection':
+        character_id = player.get('character_id')
+        character = db.get_character(character_id) if character_id else None
+        if not character:
+            await update.effective_message.reply_text(
+                "❌ Equip a character first. The Ancient Scroll Collection follows your current character.")
+            return
+
+        try:
+            scroll_effect = json.loads(skill_item.get('effect') or '{}')
+        except Exception:
+            scroll_effect = {}
+        requested_count = max(1, int(scroll_effect.get('random_count', 3)))
+        current_techniques = {str(name).casefold() for name in (player.get('techniques') or [])}
+        character_move_names = {
+            str(move.get('name', '')).casefold()
+            for move in _non_domain_attacks(character)
+        }
+        max_moves = _available_move_slots(player.get('level', 1))
+        free_slots = max(0, max_moves - len(_non_domain_attacks(character)) - len(current_techniques))
+        candidates = []
+        for technique in db.get_all_techniques():
+            name = str(technique.get('name') or '')
+            required = int(technique.get('level_required') or 1)
+            if (not name or _is_domain_move_name(name)
+                    or not _technique_matches_character(technique, character_id)
+                    or required > int(player.get('level', 1) or 1)
+                    or name.casefold() in current_techniques
+                    or name.casefold() in character_move_names):
+                continue
+            candidates.append(technique)
+
+        if not candidates or free_slots <= 0:
+            await update.effective_message.reply_text(
+                f"❌ No new techniques are currently available for **{character['name']}**.\n"
+                f"Your level, character compatibility, or {max_moves}-move limit may be full.",
+                parse_mode='Markdown')
+            return
+
+        learned = random.sample(candidates, k=min(requested_count, free_slots, len(candidates)))
+        for technique in learned:
+            db.learn_technique(user.id, technique['name'])
+        db.remove_from_inventory(user.id, skill_item['id'])
+        learned_lines = "\n".join(
+            f"• **{technique['name']}** — {technique.get('energy_cost', 0)} CE"
+            for technique in learned
+        )
+        await update.effective_message.reply_text(
+            f"✅ **Ancient Scroll Collection opened!**\n\n"
+            f"🎭 Character: **{character['name']}**\n"
+            f"🔮 Random compatible techniques learned:\n{learned_lines}\n\n"
+            f"These techniques were selected from the moves available to your character and level.",
+            parse_mode='Markdown')
+        return
+
     if not skill_item:
         hidden = next((t for t in db.get_all_techniques()
                        if t.get('id', 0) >= 21 and t['name'].lower() == skill_name.lower()), None)
@@ -2821,7 +2882,7 @@ async def learn_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
                     "❌ Domain Expansion is not a learnable technique. Use `/domain` after reaching Level 90 and 500 wins.",
                     parse_mode='Markdown')
                 return
-            if hidden.get('character_id') != player.get('character_id'):
+            if not _technique_matches_character(hidden, player.get('character_id')):
                 await update.effective_message.reply_text(
                     "🔒 This hidden technique belongs to a different character.")
                 return

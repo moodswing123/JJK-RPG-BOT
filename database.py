@@ -43,6 +43,7 @@ class Database:
         self.seed_data()
         self._migrate_character_attack_balance()
         self._migrate_gojo_abilities()
+        self._migrate_ancient_scroll_collection()
         self._migrate_battle_balance_and_new_content()
         self._migrate_level_stat_caps()
 
@@ -667,9 +668,9 @@ class Database:
             (9, 'Cursed Spirit Binding Rope', 'Ancient rope that weakens spirits. +10 ATK, +15 DEF',
              600000, 'weapon', '{"attack": 10, "defense": 15}', None,
              'Equip to permanently gain +10 ATK and +15 DEF. Use /equip to apply.'),
-            (10, 'Ancient Scroll Collection', 'Collection of lost techniques. Unlocks multiple powers.',
-             3000000, 'technique', '{"technique": "Cursed Spirit Manipulation"}', None,
-             'Use /learn Cursed Spirit Manipulation to control cursed spirits in battle.'),
+            (10, 'Ancient Scroll Collection', 'Collection of lost techniques. Unlocks multiple random techniques compatible with your current character.',
+             3000000, 'technique', '{"technique_pool": "current_character", "random_count": 3}', None,
+             'Use /learn Ancient Scroll Collection to learn up to three random techniques your current character and level can use.'),
             (11, 'Cursed Energy Elixir', 'JJK elixir brewed from minor curse remnants. +500 XP',
              50000, 'elixir', '{"xp": 500}', None,
              'Use /use Cursed Energy Elixir to absorb 500 XP of cursed knowledge.'),
@@ -783,6 +784,21 @@ class Database:
             conn.execute(
                 "UPDATE techniques SET name=%s, description=%s, character_id=4, level_required=1 WHERE id=2",
                 ('Six Eyes', 'Detects cursed energy before an opponent strikes.')
+            )
+
+    def _migrate_ancient_scroll_collection(self):
+        """Make the Ancient Scroll Collection character-aware for existing shops."""
+        with self._conn() as conn:
+            conn.execute(
+                """UPDATE shop_items
+                   SET description=%s, effect=%s, use_description=%s
+                   WHERE id=10 AND name=%s""",
+                (
+                    'Collection of lost techniques. Unlocks multiple random techniques compatible with your current character.',
+                    json.dumps({'technique_pool': 'current_character', 'random_count': 3}),
+                    'Use /learn Ancient Scroll Collection to learn up to three random techniques your current character and level can use.',
+                    'Ancient Scroll Collection',
+                )
             )
 
     def _migrate_battle_balance_and_new_content(self):
