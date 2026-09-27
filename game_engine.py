@@ -44,7 +44,7 @@ class GameEngine:
             return {'damage_multiplier': 1.0, 'defense_penetration': 0.0,
                     'damage_reduction': GOJO_DAMAGE_REDUCTION,
                     'crit_bonus': 0.0, 'dodge_chance': GOJO_DODGE_CHANCE,
-                    'passive': 'Limitless'}
+                    'passive': 'Infinity / Six Eyes'}
         return {'damage_multiplier': 1.0, 'defense_penetration': 0.0,
                 'damage_reduction': 0.0, 'crit_bonus': 0.0,
                 'dodge_chance': 0.0, 'passive': None}

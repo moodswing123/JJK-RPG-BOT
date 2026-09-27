@@ -42,6 +42,7 @@ class Database:
         self._init_db()
         self.seed_data()
         self._migrate_character_attack_balance()
+        self._migrate_gojo_abilities()
         self._migrate_battle_balance_and_new_content()
         self._migrate_level_stat_caps()
 
@@ -383,14 +384,16 @@ class Database:
              ])),
             (4, 'Satoru Gojo', 'Special Grade',
              "Nah, I'd win.",
-             'Limitless / Six Eyes', 150, 120, 130, 200, 200, 10000000,
+             'Infinity / Six Eyes', 150, 120, 130, 200, 200, 10000000,
              json.dumps([
-                 {"num": 1, "name": "Hollow Purple", "ce_cost": 30, "dmg_mult": 6.0,
-                  "description": "Merges Red and Blue into devastating orb — 3.0x damage", "effect": "Erases everything in its path"},
-                 {"num": 2, "name": "Domain Expansion: Unlimited Void", "ce_cost": 40, "dmg_mult": 3.5,
-                  "description": "Traps opponents in infinite information — 3.5x damage", "effect": "Opponent skips next turn, overwhelmed by infinity"},
-                 {"num": 3, "name": "Limitless: Blue", "ce_cost": 20, "dmg_mult": 5.0,
-                  "description": "Gravitational attraction force — 2.0x damage", "effect": "Pulls opponent in, guaranteed hit"},
+                 {"num": 1, "name": "Cursed Technique Reversal: Red", "ce_cost": 30, "dmg_mult": 7.0,
+                  "description": "Produces powerful repulsion — 7.0x damage", "effect": "Repels the opponent with explosive force"},
+                 {"num": 2, "name": "Cursed Technique Lapse: Blue", "ce_cost": 25, "dmg_mult": 6.0,
+                  "description": "Forces space to converge through powerful attraction — 6.0x damage", "effect": "Pulls the opponent into a converging point"},
+                 {"num": 3, "name": "Hollow Purple", "ce_cost": 35, "dmg_mult": 14.0,
+                  "description": "Merges Red and Blue into a devastating imaginary mass — 14.0x damage", "effect": "Erases everything in its path"},
+                 {"num": 4, "name": "Domain Expansion: Unlimited Void", "ce_cost": 40, "dmg_mult": 3.5,
+                  "description": "Traps opponents in infinite information — INSTANT DEFEAT", "effect": "One-hit kill domain; overwhelms the opponent with infinity"},
              ])),
             (5, 'Ryomen Sukuna', 'Special Grade',
              "I'm the king of curses!",
@@ -750,6 +753,37 @@ class Database:
                     "UPDATE characters SET attacks=%s WHERE id=%s",
                     (json.dumps(attacks), row['id'])
                 )
+
+    def _migrate_gojo_abilities(self):
+        """Persist Gojo's Infinity, Red, Blue, Six Eyes, and Unlimited Void."""
+        gojo_attacks = [
+            {'num': 1, 'name': 'Cursed Technique Reversal: Red', 'ce_cost': 30,
+             'dmg_mult': 7.0, 'description': 'Produces powerful repulsion — 7.0x damage',
+             'effect': 'Repels the opponent with explosive force'},
+            {'num': 2, 'name': 'Cursed Technique Lapse: Blue', 'ce_cost': 25,
+             'dmg_mult': 6.0, 'description': 'Forces space to converge through powerful attraction — 6.0x damage',
+             'effect': 'Pulls the opponent into a converging point'},
+            {'num': 3, 'name': 'Hollow Purple', 'ce_cost': 35, 'dmg_mult': 14.0,
+             'damage_min': 700, 'damage_max': 1400,
+             'description': 'Merges Red and Blue into a devastating imaginary mass — 700–1400 damage',
+             'effect': 'Erases everything in its path'},
+            {'num': 4, 'name': 'Domain Expansion: Unlimited Void', 'ce_cost': 40,
+             'dmg_mult': 3.5, 'description': 'One-hit kill domain — instant defeat',
+             'effect': 'Overwhelms the opponent with infinite information'},
+        ]
+        with self._conn() as conn:
+            conn.execute(
+                "UPDATE characters SET technique=%s, attacks=%s WHERE name=%s",
+                ('Infinity / Six Eyes', json.dumps(gojo_attacks), 'Satoru Gojo')
+            )
+            conn.execute(
+                "UPDATE techniques SET name=%s, description=%s, character_id=4, level_required=1 WHERE id=1",
+                ('Infinity', 'Creates an infinite distance between Gojo and his opponent.')
+            )
+            conn.execute(
+                "UPDATE techniques SET name=%s, description=%s, character_id=4, level_required=1 WHERE id=2",
+                ('Six Eyes', 'Detects cursed energy before an opponent strikes.')
+            )
 
     def _migrate_battle_balance_and_new_content(self):
         """Apply moderate battle balance and add the requested content.
