@@ -785,6 +785,18 @@ class Database:
                 "UPDATE techniques SET name=%s, description=%s, character_id=4, level_required=1 WHERE id=2",
                 ('Six Eyes', 'Detects cursed energy before an opponent strikes.')
             )
+            conn.execute(
+                """INSERT INTO techniques
+                   (id,name,description,energy_cost,damage_multiplier,character_id,level_required)
+                   VALUES (%s,%s,%s,%s,%s,%s,%s)
+                   ON CONFLICT (id) DO UPDATE SET name=EXCLUDED.name,
+                   description=EXCLUDED.description, energy_cost=EXCLUDED.energy_cost,
+                   damage_multiplier=EXCLUDED.damage_multiplier,
+                   character_id=EXCLUDED.character_id, level_required=EXCLUDED.level_required""",
+                (27, 'Hollow Purple',
+                 'Ultimate fusion of Cursed Technique Reversal: Red and Cursed Technique Lapse: Blue.',
+                 100, 14.0, 4, 1)
+            )
 
     def _migrate_ancient_scroll_collection(self):
         """Make the Ancient Scroll Collection character-aware for existing shops."""
