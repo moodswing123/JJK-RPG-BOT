@@ -304,6 +304,48 @@ def _technique_matches_character(technique: dict, character_id: int | None) -> b
     return owner_id in (None, 1, character_id)
 
 
+SCROLL_RARITY_PROFILES = {
+    'standard': {
+        'count': 2,
+        'weights': {'common': 72, 'rare': 23, 'legendary': 5, 'mythical': 0},
+    },
+    'legendary': {
+        'count': 3,
+        'weights': {'common': 45, 'rare': 35, 'legendary': 16, 'mythical': 4},
+    },
+    'mythical': {
+        'count': 4,
+        'weights': {'common': 25, 'rare': 35, 'legendary': 28, 'mythical': 12},
+    },
+}
+MYTHICAL_CHARACTER_IDS = frozenset((4, 5, 23, 25))
+
+
+def _scroll_rarity_profile(character: dict) -> tuple[str, dict]:
+    """Return the drop profile for the equipped character's rarity tier."""
+    character_id = character.get('id')
+    if character_id in MYTHICAL_CHARACTER_IDS:
+        return 'mythical', SCROLL_RARITY_PROFILES['mythical']
+    if str(character.get('grade', '')).lower() == 'special grade':
+        return 'legendary', SCROLL_RARITY_PROFILES['legendary']
+    return 'standard', SCROLL_RARITY_PROFILES['standard']
+
+
+def _weighted_scroll_sample(candidates: list, count: int, weights: dict) -> list:
+    """Sample without duplicates, preserving rarity weights at each draw."""
+    remaining = list(candidates)
+    selected = []
+    while remaining and len(selected) < count:
+        draw_weights = [max(0, float(weights.get(str(t.get('rarity', 'common')).lower(), 1)))
+                        for t in remaining]
+        if not any(draw_weights):
+            break
+        chosen = random.choices(remaining, weights=draw_weights, k=1)[0]
+        selected.append(chosen)
+        remaining.remove(chosen)
+    return selected
+
+
 def _domain_gate(player: dict) -> tuple[bool, str]:
     """Every domain path requires level 90 and Refinement 1 (500 wins)."""
     level = int(player.get('level', 1) or 1)
@@ -2830,7 +2872,11 @@ async def learn_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
             scroll_effect = json.loads(skill_item.get('effect') or '{}')
         except Exception:
             scroll_effect = {}
-        requested_count = max(1, int(scroll_effect.get('random_count', 3)))
+        rarity_name, rarity_profile = _scroll_rarity_profile(character)
+        requested_count = max(
+            1,
+            int(scroll_effect.get('random_count', rarity_profile['count']))
+        )
         current_techniques = {str(name).casefold() for name in (player.get('techniques') or [])}
         character_move_names = {
             str(move.get('name', '')).casefold()
@@ -2857,7 +2903,16 @@ async def learn_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
                 parse_mode='Markdown')
             return
 
-        learned = random.sample(candidates, k=min(requested_count, free_slots, len(candidates)))
+        learned = _weighted_scroll_sample(
+            candidates,
+            min(requested_count, free_slots, len(candidates)),
+            rarity_profile['weights'],
+        )
+        if not learned:
+            await update.effective_message.reply_text(
+                f"❌ No weighted techniques are available for **{character['name']}**.",
+                parse_mode='Markdown')
+            return
         for technique in learned:
             db.learn_technique(user.id, technique['name'])
         db.remove_from_inventory(user.id, skill_item['id'])
@@ -2867,9 +2922,12 @@ async def learn_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         await update.effective_message.reply_text(
             f"✅ **Ancient Scroll Collection opened!**\n\n"
-            f"🎭 Character: **{character['name']}**\n"
-            f"🔮 Random compatible techniques learned:\n{learned_lines}\n\n"
-            f"These techniques were selected from the moves available to your character and level.",
+            f"🎭 Character: **{character['name']}** ({rarity_name.title()} tier)\n"
+            f"🔮 Weighted random techniques learned:\n{learned_lines}\n\n"
+            f"Drop rates: Common {rarity_profile['weights']['common']}% · "
+            f"Rare {rarity_profile['weights']['rare']}% · "
+            f"Legendary {rarity_profile['weights']['legendary']}% · "
+            f"Mythical {rarity_profile['weights']['mythical']}%",
             parse_mode='Markdown')
         return
 

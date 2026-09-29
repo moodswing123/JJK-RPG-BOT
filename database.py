@@ -43,6 +43,7 @@ class Database:
         self.seed_data()
         self._migrate_character_attack_balance()
         self._migrate_gojo_abilities()
+        self._migrate_technique_rarities()
         self._migrate_ancient_scroll_collection()
         self._migrate_battle_balance_and_new_content()
         self._migrate_level_stat_caps()
@@ -170,9 +171,11 @@ class Database:
                     energy_cost INTEGER,
                     damage_multiplier DOUBLE PRECISION,
                     character_id INTEGER DEFAULT 1,
-                    level_required INTEGER DEFAULT 1
+                    level_required INTEGER DEFAULT 1,
+                    rarity TEXT DEFAULT 'common'
                 )
             """)
+            conn.execute("ALTER TABLE techniques ADD COLUMN IF NOT EXISTS rarity TEXT DEFAULT 'common'")
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS pvp_battles (
                     battle_id   SERIAL PRIMARY KEY,
@@ -669,8 +672,8 @@ class Database:
              600000, 'weapon', '{"attack": 10, "defense": 15}', None,
              'Equip to permanently gain +10 ATK and +15 DEF. Use /equip to apply.'),
             (10, 'Ancient Scroll Collection', 'Collection of lost techniques. Unlocks multiple random techniques compatible with your current character.',
-             3000000, 'technique', '{"technique_pool": "current_character", "random_count": 3}', None,
-             'Use /learn Ancient Scroll Collection to learn up to three random techniques your current character and level can use.'),
+             3000000, 'technique', '{"technique_pool": "current_character"}', None,
+             'Use /learn Ancient Scroll Collection to learn random techniques based on your current character rarity tier.'),
             (11, 'Cursed Energy Elixir', 'JJK elixir brewed from minor curse remnants. +500 XP',
              50000, 'elixir', '{"xp": 500}', None,
              'Use /use Cursed Energy Elixir to absorb 500 XP of cursed knowledge.'),
@@ -798,6 +801,22 @@ class Database:
                  100, 14.0, 4, 1)
             )
 
+    def _migrate_technique_rarities(self):
+        """Assign stable rarity tiers used by Ancient Scroll weighted drops."""
+        with self._conn() as conn:
+            conn.execute("""
+                UPDATE techniques
+                SET rarity = CASE
+                    WHEN id IN (1, 2, 27)
+                         OR damage_multiplier >= 4.5 THEN 'mythical'
+                    WHEN damage_multiplier >= 4.0
+                         OR level_required >= 60 THEN 'legendary'
+                    WHEN damage_multiplier >= 2.5
+                         OR level_required >= 30 THEN 'rare'
+                    ELSE 'common'
+                END
+            """)
+
     def _migrate_ancient_scroll_collection(self):
         """Make the Ancient Scroll Collection character-aware for existing shops."""
         with self._conn() as conn:
@@ -807,8 +826,8 @@ class Database:
                    WHERE id=10 AND name=%s""",
                 (
                     'Collection of lost techniques. Unlocks multiple random techniques compatible with your current character.',
-                    json.dumps({'technique_pool': 'current_character', 'random_count': 3}),
-                    'Use /learn Ancient Scroll Collection to learn up to three random techniques your current character and level can use.',
+                    json.dumps({'technique_pool': 'current_character'}),
+                    'Use /learn Ancient Scroll Collection to learn random techniques based on your current character rarity tier.',
                     'Ancient Scroll Collection',
                 )
             )
