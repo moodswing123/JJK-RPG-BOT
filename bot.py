@@ -203,7 +203,10 @@ def _mark_ultimate_domain(player: dict, move: dict) -> dict:
         return move
     move = dict(move)
     name = str(move.get('name') or '').lower()
-    character_id = player.get('character_id')
+    try:
+        character_id = int(player.get('character_id'))
+    except (TypeError, ValueError):
+        character_id = player.get('character_id')
     is_escanor_ultimate = (
         character_id == 25
         and 'the one' in name
@@ -3055,6 +3058,42 @@ async def unequip_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     all_items = not requested or requested.casefold() in {"all", "everything"}
     removed = []
 
+    def _normalize(value):
+        return re.sub(r'[^a-z0-9]+', ' ', str(value or '').casefold()).strip()
+
+    def _resolve_learned_technique(value):
+        """Resolve the name shown by /techniques or its source scroll."""
+        techniques = list(player.get('techniques') or [])
+        if not techniques:
+            return None
+        query = re.sub(r'^\s*\d+\s*[.):-]\s*', '', str(value or ''))
+        query = re.sub(r'^\s*(?:technique|skill|move)\s*[:\-]?\s+', '', query, flags=re.I)
+        normalized = _normalize(query)
+        if normalized.isdigit():
+            index = int(normalized) - 1
+            return techniques[index] if 0 <= index < len(techniques) else None
+        candidates = []
+        for stored_name in techniques:
+            aliases = [stored_name]
+            technique = db.get_technique(stored_name)
+            if technique:
+                aliases.append(technique.get('name'))
+            for item in db.get_inventory(user_id):
+                if item.get('type') != 'technique':
+                    continue
+                try:
+                    effect = json.loads(item.get('effect') or '{}')
+                except Exception:
+                    effect = {}
+                if _normalize(effect.get('technique')) == _normalize(stored_name):
+                    aliases.append(item.get('name'))
+            normalized_aliases = {_normalize(alias) for alias in aliases if alias}
+            if normalized in normalized_aliases:
+                return stored_name
+            if normalized and any(normalized in alias for alias in normalized_aliases):
+                candidates.append(stored_name)
+        return candidates[0] if len(set(candidates)) == 1 else None
+
     if all_items:
         count = db.unequip_all_artifacts(user_id)
         if count:
@@ -3093,11 +3132,7 @@ async def unequip_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
             removed.extend(names)
         # Learned techniques are reversible: un-equipping one returns its
         # scroll to the bag, so it can be learned/equipped again later.
-        learned = next(
-            (name for name in (player.get('techniques') or [])
-             if str(name).casefold() == wanted),
-            None,
-        )
+        learned = _resolve_learned_technique(requested)
         if learned and db.unlearn_technique(user_id, learned):
             removed.append(learned)
 
