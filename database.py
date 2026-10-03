@@ -303,6 +303,7 @@ class Database:
             conn.execute("ALTER TABLE players ADD COLUMN IF NOT EXISTS innate_technique TEXT")
             conn.execute("ALTER TABLE players ADD COLUMN IF NOT EXISTS post_cap_steps INTEGER DEFAULT 0")
             conn.execute("ALTER TABLE players ADD COLUMN IF NOT EXISTS gear TEXT DEFAULT '[]'")
+            conn.execute("ALTER TABLE players ADD COLUMN IF NOT EXISTS artifacts TEXT DEFAULT '[]'")
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS player_characters (
                     user_id BIGINT NOT NULL,
@@ -1207,6 +1208,7 @@ class Database:
                 return False
             conn.execute("UPDATE players SET character_id=%s WHERE user_id=%s", (character_id, user_id))
         self.recalc_player(user_id)
+        self._reapply_artifact_bonuses(user_id)
         return True
 
     def add_xp(self, user_id: int, amount: int):
@@ -1474,10 +1476,95 @@ class Database:
 
     def equip_artifact(self, user_id: int, artifact_id: int) -> bool:
         with self._conn() as conn:
-            row = conn.execute("SELECT * FROM shop_items WHERE id=%s", (artifact_id,)).fetchone()
-            if not row:
+            item = conn.execute("SELECT * FROM shop_items WHERE id=%s", (artifact_id,)).fetchone()
+            player = conn.execute(
+                "SELECT inventory,artifacts FROM players WHERE user_id=%s FOR UPDATE", (user_id,)
+            ).fetchone()
+            if not item or not player:
                 return False
+            inventory = json.loads(player['inventory'] or '[]') if isinstance(player['inventory'], str) else (player['inventory'] or [])
+            equipped = json.loads(player['artifacts'] or '[]') if isinstance(player['artifacts'], str) else (player['artifacts'] or [])
+            if artifact_id not in inventory or artifact_id in equipped:
+                return False
+            if item['type'] != 'weapon':
+                return False
+            effect = json.loads(item['effect'] or '{}') if item['effect'] else {}
+            conn.execute(
+                "UPDATE players SET artifacts=%s WHERE user_id=%s",
+                (json.dumps(equipped + [artifact_id]), user_id)
+            )
+            if effect.get('attack') or effect.get('defense'):
+                conn.execute(
+                    "UPDATE players SET attack=attack+%s, defense=defense+%s WHERE user_id=%s",
+                    (int(effect.get('attack', 0)), int(effect.get('defense', 0)), user_id)
+                )
         return True
+
+    def get_equipped_artifacts(self, user_id: int) -> List[Dict]:
+        player = self.get_player(user_id) or {}
+        raw = player.get('artifacts') or []
+        ids = json.loads(raw) if isinstance(raw, str) else raw
+        return [item for item_id in ids if (item := self.get_shop_item(int(item_id)))]
+
+    def unequip_artifact(self, user_id: int, artifact_id: int) -> bool:
+        with self._conn() as conn:
+            player = conn.execute(
+                "SELECT artifacts FROM players WHERE user_id=%s FOR UPDATE", (user_id,)
+            ).fetchone()
+            item = conn.execute("SELECT * FROM shop_items WHERE id=%s", (artifact_id,)).fetchone()
+            if not player or not item:
+                return False
+            equipped = json.loads(player['artifacts'] or '[]') if isinstance(player['artifacts'], str) else (player['artifacts'] or [])
+            if artifact_id not in equipped:
+                return False
+            effect = json.loads(item['effect'] or '{}') if item['effect'] else {}
+            conn.execute(
+                "UPDATE players SET artifacts=%s, attack=GREATEST(0, attack-%s), defense=GREATEST(0, defense-%s) WHERE user_id=%s",
+                (json.dumps([item_id for item_id in equipped if int(item_id) != int(artifact_id)]),
+                 int(effect.get('attack', 0)), int(effect.get('defense', 0)), user_id)
+            )
+        return True
+
+    def unequip_all_artifacts(self, user_id: int) -> int:
+        equipped = self.get_equipped_artifacts(user_id)
+        count = 0
+        for item in equipped:
+            count += int(self.unequip_artifact(user_id, int(item['id'])))
+        return count
+
+    def clear_equipped_character(self, user_id: int) -> bool:
+        with self._conn() as conn:
+            row = conn.execute("SELECT character_id FROM players WHERE user_id=%s", (user_id,)).fetchone()
+            if not row or row['character_id'] is None:
+                return False
+            conn.execute("UPDATE players SET character_id=NULL WHERE user_id=%s", (user_id,))
+        if not self.recalc_player(user_id):
+            return False
+        self._reapply_artifact_bonuses(user_id)
+        return True
+
+    def _reapply_artifact_bonuses(self, user_id: int) -> None:
+        """Reapply equipped shop bonuses after a character stat recalculation."""
+        equipped = self.get_equipped_artifacts(user_id)
+        attack_bonus = defense_bonus = 0
+        for item in equipped:
+            effect = json.loads(item['effect'] or '{}') if item.get('effect') else {}
+            attack_bonus += int(effect.get('attack', 0))
+            defense_bonus += int(effect.get('defense', 0))
+        if attack_bonus or defense_bonus:
+            with self._conn() as conn:
+                conn.execute(
+                    "UPDATE players SET attack=attack+%s, defense=defense+%s WHERE user_id=%s",
+                    (attack_bonus, defense_bonus, user_id)
+                )
+
+    def unequip_domain(self, user_id: int) -> bool:
+        with self._conn() as conn:
+            updated = conn.execute(
+                "UPDATE user_domains SET equipped=0 WHERE user_id=%s AND equipped=1 RETURNING id",
+                (user_id,)
+            ).fetchone()
+        return bool(updated)
 
     def add_level(self, user_id: int, amount: int) -> int:
         player = self.get_player(user_id)

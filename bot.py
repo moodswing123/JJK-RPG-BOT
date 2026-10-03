@@ -210,13 +210,10 @@ def _mark_ultimate_domain(player: dict, move: dict) -> dict:
             move['domain_locked'] = True
             move['domain_unlock_level'] = DOMAIN_MIN_LEVEL
             move['domain_lock_reason'] = _domain_gate(player)[1]
-        elif character_id in (4, 5):
+        elif character_id in ELITE_CHARACTER_IDS:
             move['ultimate_domain'] = True
             move['instant_defeat'] = True
             move['damage_override'] = ULTIMATE_DOMAIN_DAMAGE
-        elif character_id == 23:
-            move['damage_multiplier'] = round(float(move.get('damage_multiplier', move.get('dmg_mult', 1.0))) * SUKUNA_MOVE_MULTIPLIER * 2, 2)
-            move['dmg_mult'] = move['damage_multiplier']
     elif character_id == 4:
         move['damage_multiplier'] = round(float(move.get('damage_multiplier', move.get('dmg_mult', 1.0))) * GOJO_MOVE_MULTIPLIER, 2)
         move['dmg_mult'] = move['damage_multiplier']
@@ -226,6 +223,11 @@ def _mark_ultimate_domain(player: dict, move: dict) -> dict:
     elif character_id == 5:
         move['damage_multiplier'] = round(float(move.get('damage_multiplier', move.get('dmg_mult', 1.0))) * SUKUNA_MOVE_MULTIPLIER, 2)
         move['dmg_mult'] = move['damage_multiplier']
+    elif character_id == 25:
+        # Escanor's signature finisher must retain its advertised ×25 power.
+        if any(token in name for token in ('cruel sun', 'the one', 'ultimate')):
+            move['damage_multiplier'] = 25.0
+            move['dmg_mult'] = 25.0
     elif character_id not in ELITE_CHARACTER_IDS and not _is_domain_move_name(name):
         # Keep ordinary characters competitive; domain behavior is unchanged.
         move['damage_multiplier'] = min(
@@ -296,6 +298,19 @@ def _is_domain_move_name(name: str) -> bool:
 def _non_domain_attacks(character: dict | None) -> list:
     return [attack for attack in (character or {}).get('attacks', [])
             if not _is_domain_move_name(attack.get('name'))]
+
+
+def _character_move_payload(player: dict, attack: dict) -> dict:
+    """Convert a database character attack to the single runtime move shape."""
+    return _mark_ultimate_domain(player, {
+        'name': attack.get('name', 'Unknown technique'),
+        'ce_cost': attack.get('ce_cost', attack.get('energy_cost', 0)),
+        'damage_multiplier': attack.get('dmg_mult', attack.get('damage_multiplier', 1.0)),
+        'damage_min': attack.get('damage_min'),
+        'damage_max': attack.get('damage_max'),
+        'description': attack.get('description', ''),
+        'effect': attack.get('effect', ''),
+    })
 
 
 def _technique_matches_character(technique: dict, character_id: int | None) -> bool:
@@ -510,15 +525,7 @@ def _resolve_move(player: dict, move_input: str):
         # 1-3 = character attacks
         for atk in char_attacks:
             if atk.get('num') == num:
-                return _mark_ultimate_domain(player, {
-                    'name': atk['name'],
-                    'ce_cost': atk['ce_cost'],
-                    'damage_multiplier': atk['dmg_mult'],
-                    'damage_min': atk.get('damage_min'),
-                    'damage_max': atk.get('damage_max'),
-                    'description': atk['description'],
-                    'effect': atk.get('effect', '')
-                }), None
+                return _character_move_payload(player, atk), None
 
         # 4-7 = learned techniques (offset by number of char attacks)
         techs = [name for name in (player.get('techniques') or []) if not _is_domain_move_name(name)]
@@ -536,15 +543,7 @@ def _resolve_move(player: dict, move_input: str):
     # Character named attacks
     for atk in char_attacks:
         if atk['name'].lower() == move_lower:
-            return _mark_ultimate_domain(player, {
-                'name': atk['name'],
-                'ce_cost': atk['ce_cost'],
-                'damage_multiplier': atk['dmg_mult'],
-                'damage_min': atk.get('damage_min'),
-                'damage_max': atk.get('damage_max'),
-                'description': atk['description'],
-                'effect': atk.get('effect', '')
-            }), None
+            return _character_move_payload(player, atk), None
 
     # Learned techniques
     for t_name in (player.get('techniques') or []):
@@ -2719,9 +2718,32 @@ async def shop_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         nav.append(InlineKeyboardButton("Next ▶️", callback_data=f"shop_page_{page + 1}"))
 
     keyboard = buy_btns + ([nav] if nav else [])
-    await update.effective_message.reply_text(
-        text, reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='Markdown'
+    markup = InlineKeyboardMarkup(keyboard)
+    query = getattr(update, 'callback_query', None)
+    if query:
+        try:
+            await query.edit_message_text(text, reply_markup=markup, parse_mode='Markdown')
+            context.user_data['shop_message_id'] = query.message.message_id
+            context.user_data['shop_message_chat_id'] = query.message.chat_id
+            return
+        except Exception:
+            pass
+    message_id = context.user_data.get('shop_message_id')
+    chat_id = context.user_data.get('shop_message_chat_id')
+    if message_id and chat_id:
+        try:
+            await context.bot.edit_message_text(
+                chat_id=chat_id, message_id=message_id, text=text,
+                reply_markup=markup, parse_mode='Markdown'
+            )
+            return
+        except Exception:
+            pass
+    sent = await update.effective_message.reply_text(
+        text, reply_markup=markup, parse_mode='Markdown'
     )
+    context.user_data['shop_message_id'] = sent.message_id
+    context.user_data['shop_message_chat_id'] = update.effective_chat.id
 
 
 async def daily_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -2958,27 +2980,84 @@ async def equip_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         )
         return
 
+    if not db.equip_artifact(user.id, item['id']):
+        await update.effective_message.reply_text(
+            f"❌ *{item['name']}* is already equipped or is not a weapon in your inventory.",
+            parse_mode='Markdown')
+        return
     effect = {}
     try:
         effect = json.loads(item['effect']) if item['effect'] else {}
     except Exception:
         pass
-
     stat_changes = []
-    if 'attack' in effect:
-        db.update_player_stat(user.id, 'attack', player['attack'] + effect['attack'])
+    if effect.get('attack'):
         stat_changes.append(f"+{effect['attack']} ATK")
-    if 'defense' in effect:
-        db.update_player_stat(user.id, 'defense', player['defense'] + effect.get('defense', 0))
+    if effect.get('defense'):
         stat_changes.append(f"+{effect['defense']} DEF")
-
-    db.remove_from_inventory(user.id, item['id'])
     await update.effective_message.reply_text(
         f"✅ **Item Equipped!**\n\n"
         f"⚔️ *{item['name']}* equipped!\n"
-        f"📈 Gained: {', '.join(stat_changes) if stat_changes else 'No stat changes'}",
+        f"📈 Gained: {', '.join(stat_changes) if stat_changes else 'No stat changes'}\n"
+        "Use `/unequip` to remove it later.",
         parse_mode='Markdown'
     )
+
+
+async def unequip_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Unequip a character, weapon, domain, gear, cosmetic, or everything."""
+    user_id = update.effective_user.id
+    player = db.get_player(user_id)
+    if not player:
+        await update.effective_message.reply_text("❌ Use /start first!")
+        return
+    requested = " ".join(context.args).strip() if context.args else None
+    all_items = not requested or requested.casefold() in {"all", "everything"}
+    removed = []
+
+    if all_items:
+        count = db.unequip_all_artifacts(user_id)
+        if count:
+            removed.append(f"{count} shop weapon(s)")
+        ok, names = expansion.unequip_all_gear(user_id)
+        if ok:
+            removed.extend(names)
+        if db.unequip_domain(user_id):
+            removed.append("domain")
+        ok, names = expansion.unequip_cosmetic(user_id)
+        if ok:
+            removed.extend(names)
+        if db.clear_equipped_character(user_id):
+            removed.append("character")
+    else:
+        wanted = requested.casefold()
+        character = db.get_character(player.get('character_id')) if player.get('character_id') else None
+        if character and (wanted == character['name'].casefold() or wanted in {"character", "fighter"}):
+            if db.clear_equipped_character(user_id):
+                removed.append(character['name'])
+        if wanted in {"domain", "domain expansion"}:
+            if db.unequip_domain(user_id):
+                removed.append("domain")
+        for item in db.get_equipped_artifacts(user_id):
+            if item['name'].casefold() == wanted:
+                if db.unequip_artifact(user_id, item['id']):
+                    removed.append(item['name'])
+        ok, names = expansion.unequip_gear(user_id, requested)
+        if ok:
+            removed.extend(names)
+        ok, names = expansion.unequip_cosmetic(user_id, requested)
+        if ok:
+            removed.extend(names)
+
+    if removed:
+        await update.effective_message.reply_text(
+            "✅ **Unequipped:** " + ", ".join(dict.fromkeys(removed)) +
+            "\n\nUse `/equip <name>`, `/gear equip <name>`, or `/cosmetics equip <name>` to equip again.",
+            parse_mode='Markdown')
+    else:
+        await update.effective_message.reply_text(
+            "ℹ️ Nothing matched. Use `/unequip` to remove everything, or `/unequip <name>` for one item."
+        )
 
 
 async def learn_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -3662,12 +3741,13 @@ HELP_PAGES = [
         "`/bag` or `/inventory` — View your items\n"
         "`/techniques` — View learned techniques\n"
         "`/equip [item]` — Equip a weapon/armor\n"
+        "`/unequip [name]` or `/unequip all` — Remove equipped gear, character, domain, or cosmetic\n"
         "`/learn [skill]` — Learn a technique from inventory\n"
         "`/use [item name]` — Use a consumable/elixir/special item\n"
         "`/use Domain Expansion Blueprint [name]` — Create your domain\n"
         "`/use equip domain` — Equip your domain (¥1,500,000)\n\n"
         "**🏪 Shop**\n"
-        "`/shop` — Browse all items (paginated)\n"
+        "`/shop` — Browse all items (paginated, edits the catalog message)\n"
         "`/shop 2` — Jump to page 2\n"
         "`/giveyen @user <amount>` — Send yen to a player\n"
         "`/buyyen` — Payment instructions for Yen\n"
@@ -4808,6 +4888,7 @@ def main():
     # Techniques and equip/learn/use
     application.add_handler(CommandHandler("techniques", techniques_command))
     application.add_handler(CommandHandler("equip", equip_command))
+    application.add_handler(CommandHandler("unequip", unequip_command))
     application.add_handler(CommandHandler("learn", learn_command))
     application.add_handler(CommandHandler("use", use_command))
 

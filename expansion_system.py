@@ -404,11 +404,27 @@ class ExpansionSystem:
         p = self._ensure(user_id)
         for g in p.setdefault("gear", []):
             if g["gear_name"].lower() == name.lower():
+                for other in p["gear"]:
+                    other["equipped"] = False
                 g["equipped"] = True
                 if self.db:
                     self.db.save_gear(user_id, p["gear"])
                 return True, f"Equipped {g['gear_name']}"
         return False, "Gear not found."
+
+    def unequip_gear(self, user_id, name=None):
+        p = self._ensure(user_id)
+        changed = []
+        for gear in p.setdefault("gear", []):
+            if gear.get("equipped") and (name is None or gear.get("gear_name", "").casefold() == name.casefold()):
+                gear["equipped"] = False
+                changed.append(gear.get("gear_name", "gear"))
+        if changed and self.db:
+            self.db.save_gear(user_id, p["gear"])
+        return bool(changed), changed
+
+    def unequip_all_gear(self, user_id):
+        return self.unequip_gear(user_id)
 
     def upgrade_gear(self, user_id, name):
         p = self._ensure(user_id)
@@ -854,7 +870,7 @@ class ExpansionSystem:
 
     def unlock_cosmetic(self, user_id, name):
         p = self._ensure(user_id)
-        p.setdefault("cosmetics", []).append({"cosmetic_name": name})
+        p.setdefault("cosmetics", []).append({"cosmetic_name": name, "equipped": False})
         return True, f"Unlocked cosmetic: {name}"
 
     def equip_cosmetic(self, user_id, name):
@@ -862,8 +878,24 @@ class ExpansionSystem:
         for c in p.get("cosmetics", []):
             cname = c if isinstance(c, str) else c.get("cosmetic_name", "")
             if cname == name:
+                for other in p.get("cosmetics", []):
+                    if isinstance(other, dict):
+                        other["equipped"] = False
+                if isinstance(c, dict):
+                    c["equipped"] = True
                 return True, f"Equipped cosmetic: {name}"
         return False, "Cosmetic not unlocked."
+
+    def unequip_cosmetic(self, user_id, name=None):
+        p = self._ensure(user_id)
+        changed = []
+        for cosmetic in p.get("cosmetics", []):
+            if isinstance(cosmetic, str):
+                continue
+            if cosmetic.get("equipped") and (name is None or cosmetic.get("cosmetic_name", "").casefold() == name.casefold()):
+                cosmetic["equipped"] = False
+                changed.append(cosmetic.get("cosmetic_name", "cosmetic"))
+        return bool(changed), changed
 
     def weather(self):
         return self.weather_state
