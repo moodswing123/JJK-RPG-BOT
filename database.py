@@ -102,6 +102,7 @@ class Database:
                     innate_technique TEXT,
                     vows        TEXT DEFAULT '[]',
                     shikigami   TEXT DEFAULT '[]',
+                    cosmetics   TEXT DEFAULT '[]',
                     total_battles INTEGER DEFAULT 0,
                     pvp_wins INTEGER DEFAULT 0,
                     combo_milestones INTEGER DEFAULT 0,
@@ -120,6 +121,7 @@ class Database:
                 ('black_flash_moments', 'INTEGER DEFAULT 0'),
                 ('vows', "TEXT DEFAULT '[]'"),
                 ('shikigami', "TEXT DEFAULT '[]'"),
+                ('cosmetics', "TEXT DEFAULT '[]'"),
             ):
                 conn.execute(f"ALTER TABLE players ADD COLUMN IF NOT EXISTS {column} {definition}")
             conn.execute("""
@@ -1007,7 +1009,7 @@ class Database:
         if row is None:
             return None
         p = dict(row)
-        for field in ('techniques', 'artifacts', 'inventory', 'gear', 'vows', 'shikigami'):
+        for field in ('techniques', 'artifacts', 'inventory', 'gear', 'vows', 'shikigami', 'cosmetics'):
             try:
                 p[field] = json.loads(p[field]) if p[field] else []
             except Exception:
@@ -1462,6 +1464,15 @@ class Database:
             cur = conn.execute(
                 "UPDATE players SET shikigami=%s WHERE user_id=%s",
                 (json.dumps(shikigami), user_id),
+            )
+            return bool(getattr(cur, 'rowcount', 1))
+
+    def update_cosmetics(self, user_id: int, cosmetics: list) -> bool:
+        """Persist a player's unlocked and equipped cosmetics."""
+        with self._conn() as conn:
+            cur = conn.execute(
+                "UPDATE players SET cosmetics=%s WHERE user_id=%s",
+                (json.dumps(cosmetics), user_id),
             )
             return bool(getattr(cur, 'rowcount', 1))
 

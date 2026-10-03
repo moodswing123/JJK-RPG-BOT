@@ -169,6 +169,9 @@ class ExpansionSystem:
                     saved_shikigami = player.get("shikigami") or []
                     if isinstance(saved_shikigami, list):
                         p["shikigami"] = saved_shikigami
+                    saved_cosmetics = player.get("cosmetics") or []
+                    if isinstance(saved_cosmetics, list):
+                        p["cosmetics"] = saved_cosmetics
                     saved_materials = player.get("materials") or {}
                     if isinstance(saved_materials, dict):
                         p["materials"] = {str(k): int(v) for k, v in saved_materials.items() if int(v) > 0}
@@ -271,9 +274,15 @@ class ExpansionSystem:
             if str(mode).casefold() not in {"heal", "restore"}:
                 return False, "RCT mode must be `heal` or `restore`."
             before = int(player.get("hp", 0) or 0)
-            self.db.heal_player(user_id)
+            maximum = int(player.get("max_hp", before) or before)
+            if before >= maximum:
+                return False, f"RCT cannot restore HP because you are already at full health ({before}/{maximum})."
+            healed = self.db.heal_player(user_id)
+            if healed is None:
+                return False, "Not enough yen for RCT healing (Cost: ¥500)."
             refreshed = self.db.get_player(user_id) or player
-            return True, f"RCT ({mode}) restored {max(0, int(refreshed.get('hp', before)) - before)} HP."
+            actual = max(0, int(refreshed.get('hp', before)) - before)
+            return True, f"RCT ({mode}) restored {actual} HP for ¥500 ({before} → {refreshed.get('hp', before)})."
         p["last_rct"] = str(mode)
         return True, f"RCT ({mode}) performed."
 
@@ -1170,19 +1179,29 @@ class ExpansionSystem:
 
     def unlock_cosmetic(self, user_id, name):
         p = self._ensure(user_id)
-        p.setdefault("cosmetics", []).append({"cosmetic_name": name, "equipped": False})
+        name = " ".join(str(name or "").split()).strip()
+        if not name:
+            return False, "Cosmetic name cannot be empty. Use `/cosmetics` to view your collection."
+        cosmetics = p.setdefault("cosmetics", [])
+        if any((c if isinstance(c, str) else c.get("cosmetic_name", "")).casefold() == name.casefold() for c in cosmetics):
+            return False, f"Cosmetic **{name}** is already unlocked."
+        cosmetics.append({"cosmetic_name": name, "equipped": False})
+        if self.db:
+            self.db.update_cosmetics(user_id, cosmetics)
         return True, f"Unlocked cosmetic: {name}"
 
     def equip_cosmetic(self, user_id, name):
         p = self._ensure(user_id)
         for c in p.get("cosmetics", []):
             cname = c if isinstance(c, str) else c.get("cosmetic_name", "")
-            if cname == name:
+            if cname.casefold() == str(name or "").strip().casefold():
                 for other in p.get("cosmetics", []):
                     if isinstance(other, dict):
                         other["equipped"] = False
                 if isinstance(c, dict):
                     c["equipped"] = True
+                if self.db:
+                    self.db.update_cosmetics(user_id, p.get("cosmetics", []))
                 return True, f"Equipped cosmetic: {name}"
         return False, "Cosmetic not unlocked."
 
@@ -1195,6 +1214,8 @@ class ExpansionSystem:
             if cosmetic.get("equipped") and (name is None or cosmetic.get("cosmetic_name", "").casefold() == name.casefold()):
                 cosmetic["equipped"] = False
                 changed.append(cosmetic.get("cosmetic_name", "cosmetic"))
+        if changed and self.db:
+            self.db.update_cosmetics(user_id, p.get("cosmetics", []))
         return bool(changed), changed
 
     def weather(self):
