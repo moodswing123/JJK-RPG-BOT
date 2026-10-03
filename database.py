@@ -128,6 +128,17 @@ class Database:
                 )
             """)
             conn.execute("""
+                CREATE TABLE IF NOT EXISTS player_gear (
+                    user_id BIGINT NOT NULL REFERENCES players(user_id) ON DELETE CASCADE,
+                    gear_name TEXT NOT NULL,
+                    level INTEGER NOT NULL DEFAULT 1,
+                    equipped INTEGER NOT NULL DEFAULT 0,
+                    purchase_price INTEGER NOT NULL DEFAULT 0,
+                    enchant TEXT,
+                    PRIMARY KEY (user_id, gear_name)
+                )
+            """)
+            conn.execute("""
                 CREATE TABLE IF NOT EXISTS dashboard_reset_tokens (
                     id            BIGSERIAL PRIMARY KEY,
                     user_id       BIGINT NOT NULL REFERENCES players(user_id) ON DELETE CASCADE,
@@ -284,21 +295,6 @@ class Database:
                 "CREATE INDEX IF NOT EXISTS idx_players_leaderboard "
                 "ON players (level DESC, wins DESC, yen DESC, user_id ASC)"
             )
-            # The retired Grade Upgrade Token used shop id 8. Remove only that
-            # stale item reference; all unrelated inventory entries remain.
-            rows = conn.execute("SELECT user_id, inventory FROM players").fetchall()
-            for row in rows:
-                try:
-                    inventory = json.loads(row['inventory'] or '[]')
-                except (TypeError, ValueError):
-                    continue
-                if isinstance(inventory, list) and 8 in inventory:
-                    cleaned = [item_id for item_id in inventory if item_id != 8]
-                    conn.execute("UPDATE players SET inventory=%s WHERE user_id=%s",
-                                 (json.dumps(cleaned), row['user_id']))
-            conn.execute(
-                "DELETE FROM shop_items WHERE LOWER(name) LIKE '%grade%upgrade%token%'"
-            )
             # Additive migrations preserve existing player, economy, and battle data.
             conn.execute("ALTER TABLE players ADD COLUMN IF NOT EXISTS faction TEXT")
             conn.execute("ALTER TABLE players ADD COLUMN IF NOT EXISTS last_active_at TEXT")
@@ -355,9 +351,8 @@ class Database:
             conn.execute("CREATE INDEX IF NOT EXISTS idx_clans_leader ON clans(leader)")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_clan_transactions_clan ON clan_transactions(clan_key)")
             conn.execute("CREATE INDEX IF NOT EXISTS idx_players_active ON players(last_active_at DESC)")
-            # Safe cleanup of the retired grade token shop row. Player records,
-            # ranks, and all unrelated inventory rows remain untouched.
-            conn.execute("DELETE FROM shop_items WHERE id=8")
+            # Never delete shop rows or player inventory during startup. Existing
+            # purchases must remain valid after every restart.
             conn.execute("""UPDATE shop_items SET
                            description='Restores unlimited cursed energy for one battle',
                            effect=%s,
@@ -1394,7 +1389,40 @@ class Database:
             if not row:
                 return False
             conn.execute("UPDATE players SET gear=%s WHERE user_id=%s", (json.dumps(gear), user_id))
+            conn.execute("DELETE FROM player_gear WHERE user_id=%s", (user_id,))
+            for item in gear:
+                name = str(item.get('gear_name', '')).strip()
+                if not name:
+                    continue
+                conn.execute(
+                    """INSERT INTO player_gear
+                       (user_id, gear_name, level, equipped, purchase_price, enchant)
+                       VALUES (%s,%s,%s,%s,%s,%s)
+                       ON CONFLICT (user_id, gear_name) DO UPDATE SET
+                       level=EXCLUDED.level, equipped=EXCLUDED.equipped,
+                       purchase_price=EXCLUDED.purchase_price, enchant=EXCLUDED.enchant""",
+                    (user_id, name, int(item.get('level', 1) or 1), int(bool(item.get('equipped'))),
+                     int(item.get('purchase_price', 0) or 0), item.get('enchant')),
+                )
         return True
+
+    def get_saved_gear(self, user_id: int) -> List[Dict]:
+        """Read purchased gear from durable ownership storage."""
+        with self._conn() as conn:
+            rows = conn.execute(
+                """SELECT gear_name, level, equipped, purchase_price, enchant
+                   FROM player_gear WHERE user_id=%s ORDER BY gear_name""", (user_id,)
+            ).fetchall()
+        return [
+            {
+                'gear_name': row['gear_name'],
+                'level': int(row['level'] or 1),
+                'equipped': bool(row['equipped']),
+                'purchase_price': int(row['purchase_price'] or 0),
+                **({'enchant': row['enchant']} if row['enchant'] else {}),
+            }
+            for row in rows
+        ]
 
     def heal_player(self, user_id: int) -> Optional[int]:
         player = self.get_player(user_id)
@@ -1983,7 +2011,66 @@ class Database:
             conn.execute("UPDATE players SET clan_key=NULL WHERE clan_key=%s", (clan_key,))
             conn.execute("DELETE FROM clan_transactions WHERE clan_key=%s", (clan_key,))
             conn.execute("DELETE FROM clans WHERE clan_key=%s", (clan_key,))
-            return True
+        return True
+
+    def rename_clan(self, clan_key: str, leader_id: int, new_name: str) -> Dict:
+        """Rename a clan without losing its members, treasury, or history."""
+        new_name = str(new_name or '').strip()
+        new_key = new_name.casefold()
+        if not new_key or len(new_name) > 40:
+            return {'ok': False, 'reason': 'name'}
+        with self._conn() as conn:
+            clan = conn.execute(
+                "SELECT * FROM clans WHERE clan_key=%s FOR UPDATE", (clan_key,)
+            ).fetchone()
+            if not clan:
+                return {'ok': False, 'reason': 'clan'}
+            if int(clan['leader']) != int(leader_id):
+                return {'ok': False, 'reason': 'leader'}
+            if new_key != clan_key and conn.execute(
+                "SELECT 1 FROM clans WHERE clan_key=%s", (new_key,)
+            ).fetchone():
+                return {'ok': False, 'reason': 'exists'}
+            now = datetime.utcnow().isoformat()
+            conn.execute(
+                "UPDATE clans SET clan_key=%s, name=%s, updated_at=%s WHERE clan_key=%s",
+                (new_key, new_name, now, clan_key),
+            )
+            conn.execute(
+                "UPDATE players SET clan_key=%s WHERE clan_key=%s", (new_key, clan_key)
+            )
+        return {'ok': True, 'clan_key': new_key, 'name': new_name}
+
+    def transfer_clan_ownership(self, clan_key: str, leader_id: int,
+                                new_leader_id: int) -> Dict:
+        """Transfer leadership to an existing member atomically."""
+        with self._conn() as conn:
+            clan = conn.execute(
+                "SELECT * FROM clans WHERE clan_key=%s FOR UPDATE", (clan_key,)
+            ).fetchone()
+            recipient = conn.execute(
+                "SELECT user_id, display_name, username FROM players WHERE user_id=%s",
+                (new_leader_id,),
+            ).fetchone()
+            if not clan:
+                return {'ok': False, 'reason': 'clan'}
+            if int(clan['leader']) != int(leader_id):
+                return {'ok': False, 'reason': 'leader'}
+            members = clan['members'] if isinstance(clan['members'], list) else json.loads(clan['members'] or '[]')
+            if int(new_leader_id) not in {int(member) for member in members}:
+                return {'ok': False, 'reason': 'member'}
+            if not recipient:
+                return {'ok': False, 'reason': 'player'}
+            titles = clan['member_titles'] if isinstance(clan['member_titles'], dict) else json.loads(clan['member_titles'] or '{}')
+            titles = {str(key): value for key, value in titles.items()}
+            titles[str(leader_id)] = 'Member'
+            titles[str(new_leader_id)] = 'Leader'
+            leader_name = recipient['display_name'] or recipient['username'] or str(new_leader_id)
+            conn.execute(
+                "UPDATE clans SET leader=%s, leader_name=%s, member_titles=%s, updated_at=%s WHERE clan_key=%s",
+                (new_leader_id, leader_name, json.dumps(titles), datetime.utcnow().isoformat(), clan_key),
+            )
+        return {'ok': True, 'leader_id': int(new_leader_id), 'leader_name': leader_name}
 
     def prune_clans(self, allowed_names=('zenin', 'kamo', 'gojo')) -> int:
         """Keep at most the canonical Zenin, Kamo, and Gojo clans."""

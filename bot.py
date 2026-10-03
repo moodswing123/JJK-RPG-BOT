@@ -2929,7 +2929,8 @@ async def inventory_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     items = db.get_inventory(user.id)
-    if not items:
+    owned_gear = expansion.gear(user.id)
+    if not items and not owned_gear:
         await update.effective_message.reply_text(
             "🎒 **Your Bag is Empty!**\n\nVisit /shop to buy items.",
             parse_mode='Markdown'
@@ -2946,6 +2947,14 @@ async def inventory_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"   💰 ¥{format_yen(item['price'])} | {item['type']}\n"
             f"   💡 _{item.get('use_description', item['description'])}_"
         )
+    for gear in owned_gear:
+        status = "equipped" if gear.get('equipped') else "owned"
+        enchant = f" | Enchant: {gear['enchant']}" if gear.get('enchant') else ""
+        lines.append(
+            f"{len(lines) + 1}. ⚔️ **{gear.get('gear_name', 'Cursed Gear')}**\n"
+            f"   🗡️ Gear Lv.{int(gear.get('level', 1))} | {status}{enchant}\n"
+            f"   💡 Use `/gear equip {gear.get('gear_name', '')}` to equip"
+        )
 
     page = int(context.args[0]) - 1 if context.args and context.args[0].isdigit() else 0
     per_page = 5
@@ -2953,7 +2962,7 @@ async def inventory_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     page = max(0, min(page, total_pages - 1))
     chunk = lines[page * per_page:(page + 1) * per_page]
 
-    header = f"🎒 **Your Bag** ({len(items)} items) — Page {page+1}/{total_pages}\n{'━'*28}\n\n"
+    header = f"🎒 **Your Bag** ({len(lines)} items) — Page {page+1}/{total_pages}\n{'━'*28}\n\n"
     text = header + "\n\n".join(chunk)
     text += f"\n\n{'━'*28}\n💡 Use `/use [item name]` to use an item\n📄 Page {page+1}/{total_pages}"
 
@@ -3834,6 +3843,7 @@ HELP_PAGES = [
         "`.removeyen @user <amount>` — Remove yen\n"
         "`.ban @user [reason]` — Ban a user from the bot\n"
         "`.unban @user` — Restore a user's bot access\n"
+        "`.clan delete <name>` — Permanently delete a clan\n"
         "`/adminendbattle` — End all active PvP battles (admin)\n"
         "`.setrank @user <rank>` — Set rank\n"
         "`.removerank @user` — Reduce rank\n"
@@ -4099,10 +4109,17 @@ async def deleteclan_command(update: Update, context: ContextTypes.DEFAULT_TYPE)
     """Owner-only permanent clan deletion; members are returned to no clan."""
     if not is_owner(update.effective_user.id):
         return
-    if not context.args:
-        await update.effective_message.reply_text("Usage: `.deleteclan <clan name>`")
+    raw_parts = (update.effective_message.text or '').split()
+    clan_args = list(context.args or [])
+    if not clan_args:
+        if raw_parts and raw_parts[0].casefold() == '.clan':
+            clan_args = raw_parts[2:]
+        else:
+            clan_args = raw_parts[1:]
+    if not clan_args:
+        await update.effective_message.reply_text("Usage: `.clan delete <clan name>`")
         return
-    clan_name = ' '.join(context.args).strip()
+    clan_name = ' '.join(clan_args).strip()
     clans = db.get_clans()
     target = next((c for c in clans if c['clan_key'].casefold() == clan_name.casefold()), None)
     if not target:
@@ -4114,6 +4131,16 @@ async def deleteclan_command(update: Update, context: ContextTypes.DEFAULT_TYPE)
     expansion.clans.pop(target['clan_key'], None)
     await update.effective_message.reply_text(
         f"✅ Clan **{target['name']}** deleted. Its members were not deleted.", parse_mode='Markdown')
+
+
+async def owner_clan_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Owner dot-command alias: `.clan delete <clan name>`."""
+    parts = (update.effective_message.text or '').split()
+    if len(parts) < 3 or parts[1].casefold() != 'delete':
+        await update.effective_message.reply_text("Usage: `.clan delete <clan name>`")
+        return
+    context.args = parts[2:]
+    await deleteclan_command(update, context)
 
 
 async def addyen_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -4985,6 +5012,7 @@ def main():
         (r'^\.unban(?:\s|$)', unban_command),
         (r'^\.addadmin(?:\s|$)', addadmin_command),
         (r'^\.deleteclan(?:\s|$)', deleteclan_command),
+        (r'^\.clan(?:\s|$)', owner_clan_command),
         (r'^\.addyen', addyen_command),
         (r'^\.removeyen', removeyen_command),
         (r'^\.setrank', setrank_command),

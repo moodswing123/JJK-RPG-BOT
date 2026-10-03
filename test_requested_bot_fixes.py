@@ -28,4 +28,11 @@ assert "is_escanor_ultimate" in BOT
 assert "move['damage_override'] = ULTIMATE_DOMAIN_DAMAGE" in BOT
 assert "move['ultimate_domain'] = True" in BOT
 assert "move['instant_defeat'] = True" in BOT
+assert "owner_clan_command" in BOT
+assert "(r'^\\.clan(?:\\s|$)', owner_clan_command)" in BOT
+assert 'def rename_clan' in DB
+assert 'def transfer_clan_ownership' in DB
+assert 'CREATE TABLE IF NOT EXISTS player_gear' in DB
+assert 'def get_saved_gear' in DB
+assert 'DELETE FROM shop_items' not in DB
 print('requested bot-fix assertions passed')

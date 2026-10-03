@@ -112,6 +112,13 @@ class ExpansionSystem:
                     saved_gear = player.get("gear") or []
                     if isinstance(saved_gear, list):
                         p["gear"] = saved_gear
+                    durable_gear = self.db.get_saved_gear(user_id)
+                    if durable_gear:
+                        p["gear"] = durable_gear
+                    elif saved_gear:
+                        # One-time migration for purchases made before the
+                        # dedicated ownership table was introduced.
+                        self.db.save_gear(user_id, saved_gear)
                 domain = self.db.get_user_domain(user_id)
                 if domain:
                     p["domain"] = {
@@ -517,7 +524,8 @@ class ExpansionSystem:
     def clan(self, user_id, action: str, value: str = ""):
         """
         Full clan system.
-        Actions: create <name> | join <name> | leave | status | contribute <amount> | info <name>
+        Actions: create <name> | join <name> | leave | status | contribute <amount> |
+        rename <name> | transfer <username> | info <name>
         """
         p = self._ensure(user_id)
         action = action.lower().strip()
@@ -630,6 +638,85 @@ class ExpansionSystem:
             clan_name = c['name'] if c else cname_key
             return True, f"You have left clan **{clan_name}**."
 
+        if action in {"rename", "edit"}:
+            cname_key = p.get("clan")
+            new_name = str(value or '').strip()
+            if not cname_key:
+                return False, "You are not in a clan."
+            if not new_name:
+                return False, "Usage: `/clan rename <new clan name>`"
+            self._load_persistent_clans()
+            clan = self.clans.get(cname_key)
+            if not clan:
+                return False, "Your clan could not be loaded."
+            if int(clan.get("leader", 0)) != int(user_id):
+                return False, "Only the clan leader may rename the clan."
+            old_name = clan.get("name", cname_key)
+            new_key = new_name.casefold()
+            if self.db:
+                result = self.db.rename_clan(cname_key, user_id, new_name)
+                if not result.get("ok"):
+                    messages = {
+                        "name": "Clan names must be 1–40 characters.",
+                        "exists": "That clan name is already in use.",
+                        "leader": "Only the clan leader may rename the clan.",
+                        "clan": "Your clan no longer exists.",
+                    }
+                    return False, messages.get(result.get("reason"), "Clan rename failed.")
+                new_key = result["clan_key"]
+            elif new_key != cname_key and new_key in self.clans:
+                return False, "That clan name is already in use."
+            clan["name"] = new_name
+            clan["key"] = new_key
+            clan["clan_key"] = new_key
+            self.clans.pop(cname_key, None)
+            self.clans[new_key] = clan
+            for member_id in clan.get("members", []):
+                member = self.players.get(member_id)
+                if member:
+                    member["clan"] = new_key
+            p["clan"] = new_key
+            return True, f"🏯 Clan renamed from **{old_name}** to **{new_name}**."
+
+        if action in {"transfer", "owner", "leadership"}:
+            cname_key = p.get("clan")
+            target_name = str(value or '').strip().lstrip('@')
+            if not cname_key:
+                return False, "You are not in a clan."
+            if not target_name:
+                return False, "Usage: `/clan transfer @member`"
+            self._load_persistent_clans()
+            clan = self.clans.get(cname_key)
+            if not clan:
+                return False, "Your clan could not be loaded."
+            if int(clan.get("leader", 0)) != int(user_id):
+                return False, "Only the clan leader may transfer ownership."
+            target = self.db.get_user_by_username(target_name) if self.db else None
+            target_id = target.get("user_id") if target else None
+            if target_id is None:
+                try:
+                    target_id = int(target_name)
+                except ValueError:
+                    return False, "Member not found. Use their @username."
+            member_ids = {int(member_id) for member_id in clan.get("members", [])}
+            if int(target_id) not in member_ids:
+                return False, "Ownership can only be transferred to a member of your clan."
+            target_display = (target.get("display_name") or target.get("username") or str(target_id)) if target else str(target_id)
+            if self.db:
+                result = self.db.transfer_clan_ownership(cname_key, user_id, int(target_id))
+                if not result.get("ok"):
+                    return False, {
+                        "member": "Ownership can only be transferred to a member of your clan.",
+                        "leader": "Only the clan leader may transfer ownership.",
+                        "clan": "Your clan no longer exists.",
+                    }.get(result.get("reason"), "Ownership transfer failed.")
+                target_display = result.get("leader_name", target_display)
+            clan["leader"] = int(target_id)
+            clan["leader_name"] = target_display
+            clan.setdefault("member_titles", {})[str(user_id)] = "Member"
+            clan["member_titles"][str(target_id)] = "Leader"
+            return True, f"👑 **{target_display}** is now the leader of **{clan['name']}**."
+
         if action == "contribute":
             try:
                 amount = int(value)
@@ -697,6 +784,8 @@ class ExpansionSystem:
             "• `/clan join <name>` — join a clan\n"
             "• `/clan leave` — leave your clan\n"
             "• `/clan contribute <yen>` — donate to treasury\n"
+            "• `/clan rename <name>` — leader-only rename\n"
+            "• `/clan transfer @member` — leader-only ownership transfer\n"
             "• `/clan info <name>` — inspect any clan\n"
             "• `/clan list` — all clans"
         )
