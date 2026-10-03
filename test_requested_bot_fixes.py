@@ -64,6 +64,9 @@ assert "def update_cosmetics" in DB
 assert "COSMETIC_CATALOG" in EXPANSION
 assert "Unknown cosmetic" in EXPANSION
 assert "Gojo Six Eyes" in EXPANSION
+assert '"price": 750000' in EXPANSION
+assert "Not enough yen" in EXPANSION
+assert "row['price']" in BOT
 assert "owner_clan_command" in BOT
 assert "(r'^\\.clan(?:\\s|$)', owner_clan_command)" in BOT
 assert 'def rename_clan' in DB

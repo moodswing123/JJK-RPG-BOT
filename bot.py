@@ -1292,7 +1292,7 @@ async def cosmetics_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         rows = expansion.cosmetics(user_id)
         text = "\n".join(
             f"{'✅' if row['unlocked_at'] else '⬜'} {row['name']} "
-            f"({row['kind']}) — {row['description']}"
+            f"({row['kind']}) — ¥{row['price']:,} — {row['description']}"
             for row in rows
         )
         await _expansion_reply(

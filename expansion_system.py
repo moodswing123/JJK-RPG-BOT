@@ -74,51 +74,51 @@ SHIKIGAMI_RULES = {
 COSMETIC_CATALOG = {
     "gojo six eyes": {
         "name": "Gojo Six Eyes", "aliases": ("gojo six eyes", "six eyes"),
-        "description": "A luminous Six Eyes aura surrounding your profile and battle display.",
+        "description": "A luminous Six Eyes aura surrounding your profile and battle display.", "price": 750000,
     },
     "sukuna markings": {
         "name": "Sukuna Markings", "aliases": ("sukuna markings", "sukuna marks"),
-        "description": "Sukuna's iconic cursed markings.",
+        "description": "Sukuna's iconic cursed markings.", "price": 650000,
     },
     "ryomen sukuna aura": {
         "name": "Ryomen Sukuna Aura", "aliases": ("ryomen sukuna aura", "sukuna aura"),
-        "description": "A dark King of Curses aura for your profile.",
+        "description": "A dark King of Curses aura for your profile.", "price": 900000,
     },
     "toji heavenly shadow": {
         "name": "Toji Heavenly Shadow", "aliases": ("toji heavenly shadow", "toji shadow"),
-        "description": "A weapon-master shadow effect inspired by Toji Fushiguro.",
+        "description": "A weapon-master shadow effect inspired by Toji Fushiguro.", "price": 500000,
     },
     "maki cursed flame": {
         "name": "Maki Cursed Flame", "aliases": ("maki cursed flame", "maki flame"),
-        "description": "A blazing awakened-warrior visual effect.",
+        "description": "A blazing awakened-warrior visual effect.", "price": 450000,
     },
     "yuta rika": {
         "name": "Yuta & Rika", "aliases": ("yuta rika", "rika"),
-        "description": "Rika's ring and cursed-spirit aura.",
+        "description": "Rika's ring and cursed-spirit aura.", "price": 800000,
     },
     "mahito patchwork": {
         "name": "Mahito Patchwork", "aliases": ("mahito patchwork", "patchwork"),
-        "description": "A stitched transfigured-soul visual effect.",
+        "description": "A stitched transfigured-soul visual effect.", "price": 400000,
     },
     "nobara rose": {
         "name": "Nobara Rose", "aliases": ("nobara rose", "rose"),
-        "description": "A rose-and-nail cursed-energy effect.",
+        "description": "A rose-and-nail cursed-energy effect.", "price": 300000,
     },
     "nanami overtime": {
         "name": "Nanami Overtime", "aliases": ("nanami overtime", "overtime aura"),
-        "description": "A restrained overtime glow inspired by Nanami.",
+        "description": "A restrained overtime glow inspired by Nanami.", "price": 350000,
     },
     "ten shadows": {
         "name": "Ten Shadows", "aliases": ("ten shadows", "shadow technique"),
-        "description": "A shikigami-shadow aura for Ten Shadows users.",
+        "description": "A shikigami-shadow aura for Ten Shadows users.", "price": 550000,
     },
     "domain barrier": {
         "name": "Domain Barrier", "aliases": ("domain barrier", "barrier"),
-        "description": "A rotating domain-barrier profile frame.",
+        "description": "A rotating domain-barrier profile frame.", "price": 600000,
     },
     "black flash": {
         "name": "Black Flash", "aliases": ("black flash", "black flash effect"),
-        "description": "A crackling black-and-red impact effect.",
+        "description": "A crackling black-and-red impact effect.", "price": 250000,
     },
 }
 
@@ -1228,7 +1228,7 @@ class ExpansionSystem:
             (c if isinstance(c, str) else c.get("cosmetic_name", "")).casefold()
             for c in p.get("cosmetics", [])
         }
-        return [{"name": item["name"], "kind": "skin", "description": item["description"],
+        return [{"name": item["name"], "kind": "skin", "description": item["description"], "price": item["price"],
                  "unlocked_at": item["name"].casefold() in unlocked}
                 for item in COSMETIC_CATALOG.values()]
 
@@ -1247,10 +1247,23 @@ class ExpansionSystem:
         cosmetics = p.setdefault("cosmetics", [])
         if any((c if isinstance(c, str) else c.get("cosmetic_name", "")).casefold() == name.casefold() for c in cosmetics):
             return False, f"Cosmetic **{name}** is already unlocked."
+        price = int(catalog_item["price"])
+        if self.db:
+            player = self.db.get_player(user_id)
+            balance = int((player or {}).get("yen", 0) or 0)
+            if balance < price:
+                return False, f"Not enough yen. **{name}** costs ¥{price:,}; you have ¥{balance:,}."
+            if not self.db.deduct_yen(user_id, price):
+                return False, f"The purchase could not be completed. **{name}** costs ¥{price:,}."
+        else:
+            balance = int(p.setdefault("yen", 5000))
+            if balance < price:
+                return False, f"Not enough yen. **{name}** costs ¥{price:,}; you have ¥{balance:,}."
+            p["yen"] = balance - price
         cosmetics.append({"cosmetic_name": name, "equipped": False})
         if self.db:
             self.db.update_cosmetics(user_id, cosmetics)
-        return True, f"Unlocked cosmetic: {name}"
+        return True, f"Unlocked cosmetic: {name} for ¥{price:,}."
 
     def equip_cosmetic(self, user_id, name):
         p = self._ensure(user_id)
