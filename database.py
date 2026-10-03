@@ -43,6 +43,7 @@ class Database:
         self.seed_data()
         self._migrate_character_attack_balance()
         self._migrate_gojo_abilities()
+        self._migrate_sukuna_abilities()
         self._migrate_technique_rarities()
         self._migrate_ancient_scroll_collection()
         self._migrate_battle_balance_and_new_content()
@@ -827,6 +828,80 @@ class Database:
                 (27, 'Hollow Purple',
                  'Ultimate fusion of Cursed Technique Reversal: Red and Cursed Technique Lapse: Blue.',
                  100, 14.0, 4, 1)
+            )
+
+    def _migrate_sukuna_abilities(self):
+        """Persist Sukuna's complete Shrine kit for both Sukuna variants."""
+        sukuna_attacks = [
+            {'num': 1, 'name': 'Dismantle', 'ce_cost': 20, 'dmg_mult': 10.0,
+             'damage_min': 700, 'damage_max': 1400,
+             'description': 'Omnidirectional cursed slashes — 700–1400 damage',
+             'effect': 'Cuts through the target with extreme precision'},
+            {'num': 2, 'name': 'Cleave', 'ce_cost': 25, 'dmg_mult': 2.8,
+             'description': 'Adaptive slash that scales to the target’s toughness — 2.8x damage',
+             'effect': 'Adapts its cutting force to the opponent'},
+            {'num': 3, 'name': 'Fuga: Divine Flame', 'ce_cost': 45, 'dmg_mult': 8.5,
+             'description': 'Sukuna’s flame arrow detonates the battlefield — 8.5x damage',
+             'effect': 'Ignites the slash marks left by Shrine'},
+            {'num': 4, 'name': 'World Cutting Slash', 'ce_cost': 50, 'dmg_mult': 12.0,
+             'description': 'A slash that cuts the world itself — 12.0x damage',
+             'effect': 'Slices through space and ordinary defenses'},
+            {'num': 5, 'name': 'Spiderweb', 'ce_cost': 35, 'dmg_mult': 4.5,
+             'description': 'A web of dismantling slashes spreads across the ground — 4.5x damage',
+             'effect': 'Restricts movement before the Shrine’s finishing blow'},
+            {'num': 6, 'name': 'Domain Expansion: Malevolent Shrine', 'ce_cost': 40, 'dmg_mult': 3.5,
+             'description': 'Open-barrier Shrine domain — INSTANT DEFEAT',
+             'effect': 'Guaranteed one-hit kill domain'},
+        ]
+        ancient_attacks = [
+            {'num': 1, 'name': 'Dismantle', 'ce_cost': 30, 'dmg_mult': 20.0,
+             'damage_min': 1400, 'damage_max': 2800,
+             'description': 'Ancient Sukuna slash — 1400–2800 damage',
+             'effect': 'Twice Sukuna’s Dismantle power'},
+            {'num': 2, 'name': 'Cleave', 'ce_cost': 35, 'dmg_mult': 2.8,
+             'description': 'Ancient adaptive slash — 2x Sukuna power',
+             'effect': 'Ancient Vessel amplification doubles Sukuna’s cutting power'},
+            {'num': 3, 'name': 'Fuga: Divine Flame (Ancient Vessel)', 'ce_cost': 55, 'dmg_mult': 8.5,
+             'description': 'Heian-era Divine Flame — 2x Sukuna power',
+             'effect': 'Ancient Vessel amplification doubles Sukuna’s flame output'},
+            {'num': 4, 'name': 'World Cutting Slash (Ancient Vessel)', 'ce_cost': 60, 'dmg_mult': 12.0,
+             'description': 'Ancient world-cutting slash — 2x Sukuna power',
+             'effect': 'Ancient Vessel amplification doubles Sukuna’s world-cutting output'},
+            {'num': 5, 'name': 'Spiderweb (Ancient Vessel)', 'ce_cost': 45, 'dmg_mult': 4.5,
+             'description': 'Ancient web of dismantling slashes — 2x Sukuna power',
+             'effect': 'Ancient Vessel amplification doubles Spiderweb'},
+            {'num': 6, 'name': 'Domain Expansion: Malevolent Shrine', 'ce_cost': 50, 'dmg_mult': 7.0,
+             'description': 'Ancient open-barrier Shrine domain — INSTANT DEFEAT',
+             'effect': 'Guaranteed one-hit kill domain'},
+        ]
+        technique_rows = [
+            (28, 'Cleave (Sukuna)', 'Sukuna’s adaptive dismantling slash.', 25, 2.8, 5, 1),
+            (29, 'Fuga: Divine Flame', 'Sukuna’s devastating flame arrow.', 45, 8.5, 5, 1),
+            (30, 'World Cutting Slash', 'A slash that cuts the world itself.', 50, 12.0, 5, 1),
+            (31, 'Cleave (Ancient Vessel)', 'The Ancient Vessel’s amplified adaptive slash.', 35, 2.8, 23, 1),
+            (32, 'Fuga: Divine Flame (Ancient Vessel)', 'The Ancient Vessel’s amplified Divine Flame.', 55, 8.5, 23, 1),
+            (33, 'World Cutting Slash (Ancient Vessel)', 'The Ancient Vessel’s amplified world-cutting slash.', 60, 12.0, 23, 1),
+            (34, 'Spiderweb', 'Sukuna’s ground-spreading slash web.', 35, 4.5, 5, 1),
+            (35, 'Spiderweb (Ancient Vessel)', 'The Ancient Vessel’s amplified slash web.', 45, 4.5, 23, 1),
+        ]
+        with self._conn() as conn:
+            conn.execute(
+                "UPDATE characters SET technique=%s, attacks=%s WHERE id=5",
+                ('Shrine / Dismantle / Divine Flame', json.dumps(sukuna_attacks))
+            )
+            conn.execute(
+                "UPDATE characters SET technique=%s, attacks=%s WHERE id=23",
+                ('Heian Shrine / Divine Flame / World Cutting Slash', json.dumps(ancient_attacks))
+            )
+            conn.executemany(
+                """INSERT INTO techniques
+                   (id,name,description,energy_cost,damage_multiplier,character_id,level_required)
+                   VALUES (%s,%s,%s,%s,%s,%s,%s)
+                   ON CONFLICT (id) DO UPDATE SET name=EXCLUDED.name,
+                   description=EXCLUDED.description, energy_cost=EXCLUDED.energy_cost,
+                   damage_multiplier=EXCLUDED.damage_multiplier,
+                   character_id=EXCLUDED.character_id, level_required=EXCLUDED.level_required""",
+                technique_rows
             )
 
     def _migrate_technique_rarities(self):

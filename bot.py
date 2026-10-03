@@ -269,21 +269,46 @@ def _combat_modifiers(attacker: dict, defender: dict, move: dict = None):
         if 'split soul' in name:
             attack_mod['defense_penetration'] = min(.50, attack_mod.get('defense_penetration', 0) + .04 * level)
         elif 'sacred axe rita' in name:
-            attack_mod['damage_multiplier'] = min(1.25, attack_mod.get('damage_multiplier', 1.0) + .05 * level)
-            attack_mod['defense_penetration'] = min(.20, attack_mod.get('defense_penetration', 0) + .03 * level)
+            attack_mod['damage_multiplier'] = min(1.40, attack_mod.get('damage_multiplier', 1.0) + .08 * level)
+            attack_mod['defense_penetration'] = min(.30, attack_mod.get('defense_penetration', 0) + .04 * level)
         elif 'dragon bone' in name:
+            attack_mod['crit_bonus'] = min(.20, attack_mod.get('crit_bonus', 0) + .04 * level)
+            attack_mod['damage_multiplier'] = min(1.20, attack_mod.get('damage_multiplier', 1.0) + .03 * level)
+        elif 'playful cloud' in name:
+            attack_mod['damage_multiplier'] = min(1.35, attack_mod.get('damage_multiplier', 1.0) + .07 * level)
             attack_mod['crit_bonus'] = min(.15, attack_mod.get('crit_bonus', 0) + .02 * level)
-        elif 'playful cloud' in name or 'robe' in name or 'vestment' in name:
-            attack_mod['damage_multiplier'] = min(1.35, attack_mod.get('damage_multiplier', 1.0) + .03 * level)
         elif 'heavenly body' in name:
-            attack_mod['dodge_chance'] = min(.20, attack_mod.get('dodge_chance', 0) + .01 * level)
+            attack_mod['dodge_chance'] = min(.20, attack_mod.get('dodge_chance', 0) + .025 * level)
+            attack_mod['damage_multiplier'] = min(1.20, attack_mod.get('damage_multiplier', 1.0) + .03 * level)
+        elif 'inverted spear' in name:
+            attack_mod['defense_penetration'] = min(.40, attack_mod.get('defense_penetration', 0) + .10 * level)
+            attack_mod['crit_bonus'] = min(.15, attack_mod.get('crit_bonus', 0) + .02 * level)
+        elif 'chain of a thousand' in name:
+            attack_mod['damage_multiplier'] = min(1.25, attack_mod.get('damage_multiplier', 1.0) + .05 * level)
+            attack_mod['crit_bonus'] = min(.15, attack_mod.get('crit_bonus', 0) + .025 * level)
+        elif 'black rope' in name:
+            # It disrupts cursed techniques without weakening lethal domains.
+            attack_mod['defense_penetration'] = min(.35, attack_mod.get('defense_penetration', 0) + .07 * level)
+        elif 'disaster curse mantle' in name:
+            attack_mod['damage_multiplier'] = min(1.30, attack_mod.get('damage_multiplier', 1.0) + .06 * level)
+            attack_mod['crit_bonus'] = min(.15, attack_mod.get('crit_bonus', 0) + .02 * level)
+        elif 'simple domain vestments' in name or 'tokyo jujutsu robes' in name:
+            attack_mod['damage_reduction'] = min(.25, attack_mod.get('damage_reduction', 0) + .04 * level)
     for gear in expansion.gear(defender.get('user_id')) if defender.get('user_id') else []:
         if not gear.get('equipped'):
             continue
         level = max(1, int(gear.get('level', 1)))
         name = str(gear.get('gear_name', '')).lower()
-        if 'playful cloud' in name or 'robe' in name or 'vestment' in name or 'body wrap' in name:
-            defend_mod['damage_reduction'] = min(.35, defend_mod.get('damage_reduction', 0) + .03 * level)
+        if 'playful cloud' in name:
+            defend_mod['damage_reduction'] = min(.35, defend_mod.get('damage_reduction', 0) + .04 * level)
+        elif 'robe' in name or 'vestment' in name:
+            defend_mod['damage_reduction'] = min(.40, defend_mod.get('damage_reduction', 0) + .07 * level)
+        elif 'disaster curse mantle' in name:
+            defend_mod['damage_reduction'] = min(.30, defend_mod.get('damage_reduction', 0) + .05 * level)
+        elif 'heavenly body' in name:
+            defend_mod['damage_reduction'] = min(.35, defend_mod.get('damage_reduction', 0) + .05 * level)
+        elif 'dragon bone' in name:
+            defend_mod['damage_reduction'] = min(.25, defend_mod.get('damage_reduction', 0) + .03 * level)
     move_name = str((move or {}).get('name') or '').lower()
     if attacker.get('character_id') in (5, 23) and ('cleave' in move_name or 'world cutting' in move_name or 'dismantle' in move_name):
         attack_mod['defense_penetration'] = min(.35, attack_mod.get('defense_penetration', 0) + .10)
