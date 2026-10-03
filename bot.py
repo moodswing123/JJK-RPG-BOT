@@ -1004,15 +1004,28 @@ ARMOR_DISPLAY = [(row[0], row[2]) for row in [
 async def shikigami_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not context.args:
         rows = expansion.shikigami(update.effective_user.id)
-        await _expansion_reply(update, "🐺 **Shikigami Registry**\n" + "\n".join(
-            f"• {r['name']} — Lv.{r['level']} | Mastery {r['mastery']} | Adaptation {r['adaptation']}" for r in rows
-        ) + "\n\nSummon with `/shikigami summon <name>`.")
+        await _expansion_reply(update, "🐺 **Shikigami Registry**\n" + ("\n".join(
+            f"• {'✅' if r.get('active', True) else '💤'} {r['name']} — Lv.{r['level']} | Mastery {r['mastery']} | Adaptation {r['adaptation']}" for r in rows
+        ) or "No shikigami tamed yet.") + "\n\nSummon with `/shikigami summon <name>`." )
         return
-    if context.args[0].lower() != "summon":
-        await _expansion_reply(update, "Usage: `/shikigami summon Nue`")
+    action = context.args[0].lower()
+    if action in {"status", "list"}:
+        rows = expansion.shikigami(update.effective_user.id)
+        await _expansion_reply(update, "🐺 **Shikigami Status**\n" + ("\n".join(
+            f"• {'Active' if r.get('active', True) else 'Dismissed'} — {r['name']} | Lv.{r['level']} | Mastery {r['mastery']} | Uses {r.get('uses', 0)}" for r in rows
+        ) or "No shikigami tamed yet."))
         return
-    ok, text = expansion.summon(update.effective_user.id, " ".join(context.args[1:]))
-    await _expansion_reply(update, ("✅ " if ok else "❌ ") + text)
+    if action in {"summon", "dismiss", "train"} and len(context.args) > 1:
+        name = " ".join(context.args[1:])
+        if action == "summon":
+            ok, text = expansion.summon(update.effective_user.id, name)
+        elif action == "dismiss":
+            ok, text = expansion.dismiss_shikigami(update.effective_user.id, name)
+        else:
+            ok, text = expansion.train_shikigami(update.effective_user.id, name)
+        await _expansion_reply(update, ("✅ " if ok else "❌ ") + text)
+        return
+    await _expansion_reply(update, "Usage: `/shikigami summon <name>`, `/shikigami dismiss <name>`, or `/shikigami train <name>`")
 
 
 async def raid_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -3843,6 +3856,7 @@ HELP_PAGES = [
         "🌀 **JJK Bot Commands** (2/5)\n\n"
         "**⚔️ Combat**\n"
         "`/battle` — Fight a cursed spirit (PvE)\n"
+        "`/battle stats` — View active vows, shikigami, and battle statistics\n"
         "`/ch @user` or `/challenge @user` — Challenge a player (groups)\n"
         "`/ch bot` — Fight the bot AI (private or group)\n"
         "`/flee` — Escape from battle\n"
@@ -3897,7 +3911,9 @@ HELP_PAGES = [
         "`/gear` — Weapons, robes, relics, upgrades\n"
         "`/gear acquire <name>` — Buy gear permanently\n"
         "`/gear equip <name>` / `/gear upgrade <name>` — Manage owned gear\n"
-        "`/shikigami` — Train Ten Shadows summons\n"
+        "`/shikigami` — View your Ten Shadows registry\n"
+        "`/shikigami summon <name>` — Tame and activate a shikigami\n"
+        "`/shikigami dismiss <name>` / `/shikigami train <name>` — Manage its active state and mastery\n"
         "`/materials` — View crafting materials\n"
         "`/craft [recipe]` — Craft a usable item from saved materials\n"
         "`/enchant <gear> <element>` — Enchant owned gear\n"

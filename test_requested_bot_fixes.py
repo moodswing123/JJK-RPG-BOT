@@ -4,6 +4,7 @@ ROOT = Path(__file__).parent
 BOT = (ROOT / 'bot.py').read_text()
 DB = (ROOT / 'database.py').read_text()
 EXPANSION = (ROOT / 'expansion_system.py').read_text()
+BATTLE = (ROOT / 'commands' / 'battle.py').read_text()
 ENGINE = (ROOT / 'game_engine.py').read_text()
 CONFIG = (ROOT / 'config.py').read_text()
 
@@ -48,6 +49,12 @@ assert "def break_vow" in EXPANSION
 assert "VOW_RULES" in EXPANSION
 assert "self.db.update_vows(user_id, vows)" in EXPANSION
 assert "combat_effect" in EXPANSION and "Overtime" in EXPANSION
+assert "SHIKIGAMI_RULES" in EXPANSION
+assert "def dismiss_shikigami" in EXPANSION
+assert "self.db.update_shikigami(user_id" in EXPANSION
+assert "Active Vows" in BATTLE
+assert "get_battle_statistics" in BATTLE
+assert '"stats", "status"' in BATTLE
 assert "owner_clan_command" in BOT
 assert "(r'^\\.clan(?:\\s|$)', owner_clan_command)" in BOT
 assert 'def rename_clan' in DB

@@ -60,6 +60,17 @@ VOW_RULES = {
     },
 }
 
+SHIKIGAMI_RULES = {
+    "nue": {"name": "Nue", "aliases": ("nue",), "effect": "+12% damage; lightning support." , "multiplier": 1.12},
+    "divine dogs": {"name": "Divine Dogs", "aliases": ("divine dogs", "divine dog", "black dog", "white dog"), "effect": "+10% damage; tracks the target.", "multiplier": 1.10},
+    "great serpent": {"name": "Great Serpent", "aliases": ("great serpent", "serpent"), "effect": "+15% damage; constricting strike.", "multiplier": 1.15},
+    "max elephant": {"name": "Max Elephant", "aliases": ("max elephant", "elephant"), "effect": "+8% damage; costs 4 CE per attack.", "multiplier": 1.08, "ce_cost": 4},
+    "rabbit escape": {"name": "Rabbit Escape", "aliases": ("rabbit escape", "rabbits"), "effect": "+5% damage and evasive support.", "multiplier": 1.05},
+    "round deer": {"name": "Round Deer", "aliases": ("round deer", "deer"), "effect": "+6% damage; restorative positive energy.", "multiplier": 1.06},
+    "piercing ox": {"name": "Piercing Ox", "aliases": ("piercing ox", "ox"), "effect": "Every third attack receives a 35% charge bonus.", "milestone": 3, "milestone_multiplier": 1.35},
+    "mahoraga": {"name": "Mahoraga", "aliases": ("mahoraga", "eight handled sword", "eight handled wheel"), "effect": "+35% damage, but costs 8% current HP per attack.", "multiplier": 1.35, "hp_cost_ratio": 0.08},
+}
+
 class ExpansionSystem:
     """
     ExpansionSystem — in-memory world/progression/gear/technique/clan/market/raid system.
@@ -130,6 +141,7 @@ class ExpansionSystem:
             "technique_mastery": 0,
             "technique_mastery_exp": 0,
             "vows": [],
+            "shikigami": [],
             "domain": None,
             "awakening": None,
             "prestige": 0,
@@ -154,6 +166,9 @@ class ExpansionSystem:
                     saved_vows = player.get("vows") or []
                     if isinstance(saved_vows, list):
                         p["vows"] = saved_vows
+                    saved_shikigami = player.get("shikigami") or []
+                    if isinstance(saved_shikigami, list):
+                        p["shikigami"] = saved_shikigami
                     saved_materials = player.get("materials") or {}
                     if isinstance(saved_materials, dict):
                         p["materials"] = {str(k): int(v) for k, v in saved_materials.items() if int(v) > 0}
@@ -209,6 +224,7 @@ class ExpansionSystem:
             "achievement_count":  len(p.get("achievements", [])),
             "technique":          {},
             "vows":               p.get("vows", []),
+            "shikigami":          p.get("shikigami", []),
         }
 
     # ─── Techniques / awakening ──────────────────────────────────────────────
@@ -567,8 +583,46 @@ class ExpansionSystem:
 
     def summon(self, user_id, name):
         p = self._ensure(user_id)
-        p.setdefault("shikigami", []).append({"name": name, "level": 1, "mastery": 0, "adaptation": 0})
-        return True, f"Summoned {name}!"
+        normalized = " ".join(str(name or '').casefold().split())
+        rule = next((r for r in SHIKIGAMI_RULES.values() if normalized in {a.casefold() for a in r["aliases"]}), None)
+        if not rule:
+            return False, "Unknown shikigami. Choose Nue, Divine Dogs, Great Serpent, Max Elephant, Rabbit Escape, Round Deer, Piercing Ox, or Mahoraga."
+        roster = p.setdefault("shikigami", [])
+        existing = next((s for s in roster if str(s.get("name", "")).casefold() == rule["name"].casefold()), None)
+        if existing:
+            existing["active"] = True
+            if self.db:
+                self.db.update_shikigami(user_id, roster)
+            return True, f"{rule['name']} is already tamed and has been resummoned. {rule['effect']}"
+        if sum(bool(s.get("active", True)) for s in roster) >= 3:
+            return False, "You can have at most three active shikigami. Use `/shikigami dismiss <name>` first."
+        roster.append({"name": rule["name"], "level": 1, "mastery": 0, "adaptation": 0, "active": True, "uses": 0})
+        if self.db:
+            self.db.update_shikigami(user_id, roster)
+        return True, f"Summoned **{rule['name']}**! {rule['effect']}"
+
+    def dismiss_shikigami(self, user_id, name):
+        p = self._ensure(user_id)
+        normalized = " ".join(str(name or '').casefold().split())
+        for shiki in p.setdefault("shikigami", []):
+            if str(shiki.get("name", "")).casefold() == normalized:
+                shiki["active"] = False
+                if self.db:
+                    self.db.update_shikigami(user_id, p["shikigami"])
+                return True, f"{shiki['name']} dismissed. Its mastery and adaptation are preserved."
+        return False, "That shikigami is not in your roster."
+
+    def train_shikigami(self, user_id, name):
+        p = self._ensure(user_id)
+        normalized = " ".join(str(name or '').casefold().split())
+        for shiki in p.setdefault("shikigami", []):
+            if str(shiki.get("name", "")).casefold() == normalized:
+                shiki["mastery"] = int(shiki.get("mastery", 0)) + 1
+                shiki["level"] = 1 + shiki["mastery"] // 5
+                if self.db:
+                    self.db.update_shikigami(user_id, p["shikigami"])
+                return True, f"{shiki['name']} trained: Lv.{shiki['level']} | Mastery {shiki['mastery']}."
+        return False, "That shikigami is not in your roster. Summon it first."
 
     # ─── Raids ───────────────────────────────────────────────────────────────
 
@@ -1179,8 +1233,29 @@ class ExpansionSystem:
                     messages.append("Black Flash Oath surge")
                 else:
                     adjusted *= rule["normal_multiplier"]
+        for shiki in p.get("shikigami", []):
+            if not shiki.get("active", True):
+                continue
+            rule = next((r for r in SHIKIGAMI_RULES.values()
+                         if r["name"].casefold() == str(shiki.get("name", "")).casefold()), None)
+            if not rule:
+                continue
+            shiki["uses"] = int(shiki.get("uses", 0)) + 1
+            shiki["mastery"] = int(shiki.get("mastery", 0)) + 1
+            adjusted *= rule.get("multiplier", 1.0)
+            if rule.get("ce_cost") and self.db:
+                self.db.update_cursed_energy(user_id, -int(rule["ce_cost"]))
+                messages.append(f"{rule['name']} cost {int(rule['ce_cost'])} CE")
+            if rule.get("hp_cost_ratio") and player:
+                hp_loss = max(1, int(player.get("hp", 1) * rule["hp_cost_ratio"]))
+                self.db.update_player_stat(user_id, "hp", max(1, int(player.get("hp", 1)) - hp_loss))
+                messages.append(f"{rule['name']} cost {hp_loss} HP")
+            if rule.get("milestone") and shiki["uses"] % rule["milestone"] == 0:
+                adjusted *= rule["milestone_multiplier"]
+                messages.append(f"{rule['name']} charge")
         if self.db:
             self.db.update_vows(user_id, p.get("vows", []))
+            self.db.update_shikigami(user_id, p.get("shikigami", []))
         if random.random() < 0.05:
             adjusted *= 1.1
             messages.append("Technique synergy! +10% damage")
