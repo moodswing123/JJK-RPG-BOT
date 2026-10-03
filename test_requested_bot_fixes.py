@@ -55,6 +55,9 @@ assert "self.db.update_shikigami(user_id" in EXPANSION
 assert "Active Vows" in BATTLE
 assert "get_battle_statistics" in BATTLE
 assert '"stats", "status"' in BATTLE
+assert "`/battle stats` or `/battle status`" in BOT
+assert "`/shikigami` or `/shikigami status`" in BOT
+assert "`/shikigami dismiss <name>` / `/shikigami train <name>`" in BOT
 assert "owner_clan_command" in BOT
 assert "(r'^\\.clan(?:\\s|$)', owner_clan_command)" in BOT
 assert 'def rename_clan' in DB
