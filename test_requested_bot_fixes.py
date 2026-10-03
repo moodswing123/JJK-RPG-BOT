@@ -32,6 +32,10 @@ assert "character_id = int(player.get('character_id'))" in BOT
 assert "move.get('ultimate_domain')" in BOT
 assert "_resolve_learned_technique" in BOT
 assert "normalized.isdigit()" in BOT
+assert "innate_name = player.get('innate_technique')" in BOT
+assert "db.set_innate_technique(user_id, None)" in BOT
+assert "cached['innate_technique'] = None" in BOT
+assert "/technique awaken <name>" in BOT
 assert "owner_clan_command" in BOT
 assert "(r'^\\.clan(?:\\s|$)', owner_clan_command)" in BOT
 assert 'def rename_clan' in DB

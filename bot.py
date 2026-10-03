@@ -3061,13 +3061,16 @@ async def unequip_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     def _normalize(value):
         return re.sub(r'[^a-z0-9]+', ' ', str(value or '').casefold()).strip()
 
+    def _clean_technique_query(value):
+        query = re.sub(r'^\s*\d+\s*[.):-]\s*', '', str(value or ''))
+        return re.sub(r'^\s*(?:technique|skill|move)\s*[:\-]?\s+', '', query, flags=re.I)
+
     def _resolve_learned_technique(value):
         """Resolve the name shown by /techniques or its source scroll."""
         techniques = list(player.get('techniques') or [])
         if not techniques:
             return None
-        query = re.sub(r'^\s*\d+\s*[.):-]\s*', '', str(value or ''))
-        query = re.sub(r'^\s*(?:technique|skill|move)\s*[:\-]?\s+', '', query, flags=re.I)
+        query = _clean_technique_query(value)
         normalized = _normalize(query)
         if normalized.isdigit():
             index = int(normalized) - 1
@@ -3103,6 +3106,15 @@ async def unequip_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
             removed.extend(names)
         if db.unequip_domain(user_id):
             removed.append("domain")
+        innate_name = player.get('innate_technique')
+        if innate_name:
+            db.set_innate_technique(user_id, None)
+            cached = expansion.players.get(user_id)
+            if cached is not None:
+                cached['innate_technique'] = None
+                cached['technique_mastery'] = 0
+                cached['technique_mastery_exp'] = 0
+            removed.append(innate_name)
         ok, names = expansion.unequip_cosmetic(user_id)
         if ok:
             removed.extend(names)
@@ -3113,6 +3125,7 @@ async def unequip_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
             removed.append("character")
     else:
         wanted = requested.casefold()
+        technique_query = _normalize(_clean_technique_query(requested))
         character = db.get_character(player.get('character_id')) if player.get('character_id') else None
         if character and (wanted == character['name'].casefold() or wanted in {"character", "fighter"}):
             if db.clear_equipped_character(user_id):
@@ -3120,6 +3133,17 @@ async def unequip_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if wanted in {"domain", "domain expansion"}:
             if db.unequip_domain(user_id):
                 removed.append("domain")
+        innate_name = player.get('innate_technique')
+        if innate_name:
+            innate_query = _normalize(innate_name)
+            if technique_query == innate_query or (technique_query and technique_query in innate_query):
+                db.set_innate_technique(user_id, None)
+                cached = expansion.players.get(user_id)
+                if cached is not None:
+                    cached['innate_technique'] = None
+                    cached['technique_mastery'] = 0
+                    cached['technique_mastery_exp'] = 0
+                removed.append(innate_name)
         for item in db.get_equipped_artifacts(user_id):
             if item['name'].casefold() == wanted:
                 if db.unequip_artifact(user_id, item['id']):
@@ -3139,13 +3163,13 @@ async def unequip_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if removed:
         await update.effective_message.reply_text(
             "✅ **Unequipped:** " + ", ".join(dict.fromkeys(removed)) +
-            "\n\nUse `/equip <name>`, `/learn <name>`, `/gear equip <name>`, "
+            "\n\nUse `/equip <name>`, `/learn <name>`, `/technique awaken <name>`, `/gear equip <name>`, "
             "or `/cosmetics equip <name>` to equip again.",
             parse_mode='Markdown')
     else:
         await update.effective_message.reply_text(
             "ℹ️ Nothing matched. Use `/unequip` to remove everything, or `/unequip <name>` "
-            "for a character, weapon, skill, technique, move, gear, or cosmetic."
+            "for a character, innate skill, technique, move, gear, or cosmetic."
         )
 
 
