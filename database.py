@@ -93,6 +93,7 @@ class Database:
                     artifacts   TEXT DEFAULT '[]',
                     inventory   TEXT DEFAULT '[]',
                     gear        TEXT DEFAULT '[]',
+                    materials   TEXT DEFAULT '{}',
                     last_daily  TEXT,
                     created_at  TEXT,
                     faction     TEXT,
@@ -108,6 +109,7 @@ class Database:
                 )
             """)
             for column, definition in (
+                ('materials', "TEXT DEFAULT '{}'"),
                 ('total_battles', 'INTEGER DEFAULT 0'),
                 ('pvp_wins', 'INTEGER DEFAULT 0'),
                 ('combo_milestones', 'INTEGER DEFAULT 0'),
@@ -1011,6 +1013,12 @@ class Database:
                 p[field] = json.loads(p[field]) if p[field] else []
             except Exception:
                 p[field] = []
+        try:
+            p['materials'] = json.loads(p.get('materials') or '{}')
+            if not isinstance(p['materials'], dict):
+                p['materials'] = {}
+        except Exception:
+            p['materials'] = {}
         total = p.get('wins', 0) + p.get('losses', 0)
         p['win_rate'] = round(p['wins'] * 100.0 / total, 1) if total > 0 else 0
         return p
@@ -1548,6 +1556,50 @@ class Database:
             techs.append(technique_name)
             with self._conn() as conn:
                 conn.execute("UPDATE players SET techniques=%s WHERE user_id=%s", (json.dumps(techs), user_id))
+
+    def unlearn_technique(self, user_id: int, technique_name: str) -> bool:
+        """Remove a learned technique and return its scroll to the inventory.
+
+        Learned techniques are intentionally reversible: players can free a move
+        slot without permanently losing a purchased scroll.
+        """
+        player = self.get_player(user_id)
+        if not player:
+            return False
+        techniques = list(player.get('techniques') or [])
+        index = next((i for i, name in enumerate(techniques)
+                      if str(name).casefold() == str(technique_name).casefold()), None)
+        if index is None:
+            return False
+        removed_name = techniques.pop(index)
+        inventory = list(player.get('inventory') or [])
+        scroll = None
+        with self._conn() as conn:
+            row = conn.execute(
+                "SELECT id FROM shop_items WHERE type='technique' "
+                "AND LOWER(COALESCE(effect, '')) LIKE %s ORDER BY id LIMIT 1",
+                (f'%{str(removed_name).lower()}%',)
+            ).fetchone()
+            if row and int(row['id']) not in inventory:
+                scroll = int(row['id'])
+                inventory.append(scroll)
+            conn.execute(
+                "UPDATE players SET techniques=%s, inventory=%s WHERE user_id=%s",
+                (json.dumps(techniques), json.dumps(inventory), user_id)
+            )
+        return True
+
+    def get_materials(self, user_id: int) -> Dict[str, int]:
+        player = self.get_player(user_id) or {}
+        return {str(k): int(v) for k, v in (player.get('materials') or {}).items() if int(v) > 0}
+
+    def update_materials(self, user_id: int, materials: Dict[str, int]) -> bool:
+        if not self.get_player(user_id):
+            return False
+        cleaned = {str(k): max(0, int(v)) for k, v in materials.items() if int(v) > 0}
+        with self._conn() as conn:
+            conn.execute("UPDATE players SET materials=%s WHERE user_id=%s", (json.dumps(cleaned), user_id))
+        return True
 
     def equip_artifact(self, user_id: int, artifact_id: int) -> bool:
         with self._conn() as conn:

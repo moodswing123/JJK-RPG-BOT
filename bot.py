@@ -3031,7 +3031,7 @@ async def equip_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def unequip_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    """Unequip a character, weapon, domain, gear, cosmetic, or everything."""
+    """Unequip a character, weapon, domain, gear, cosmetic, or learned move."""
     user_id = update.effective_user.id
     player = db.get_player(user_id)
     if not player:
@@ -3053,6 +3053,9 @@ async def unequip_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         ok, names = expansion.unequip_cosmetic(user_id)
         if ok:
             removed.extend(names)
+        for technique_name in list(player.get('techniques') or []):
+            if db.unlearn_technique(user_id, technique_name):
+                removed.append(technique_name)
         if db.clear_equipped_character(user_id):
             removed.append("character")
     else:
@@ -3074,15 +3077,26 @@ async def unequip_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         ok, names = expansion.unequip_cosmetic(user_id, requested)
         if ok:
             removed.extend(names)
+        # Learned techniques are reversible: un-equipping one returns its
+        # scroll to the bag, so it can be learned/equipped again later.
+        learned = next(
+            (name for name in (player.get('techniques') or [])
+             if str(name).casefold() == wanted),
+            None,
+        )
+        if learned and db.unlearn_technique(user_id, learned):
+            removed.append(learned)
 
     if removed:
         await update.effective_message.reply_text(
             "✅ **Unequipped:** " + ", ".join(dict.fromkeys(removed)) +
-            "\n\nUse `/equip <name>`, `/gear equip <name>`, or `/cosmetics equip <name>` to equip again.",
+            "\n\nUse `/equip <name>`, `/learn <name>`, `/gear equip <name>`, "
+            "or `/cosmetics equip <name>` to equip again.",
             parse_mode='Markdown')
     else:
         await update.effective_message.reply_text(
-            "ℹ️ Nothing matched. Use `/unequip` to remove everything, or `/unequip <name>` for one item."
+            "ℹ️ Nothing matched. Use `/unequip` to remove everything, or `/unequip <name>` "
+            "for a character, weapon, skill, technique, move, gear, or cosmetic."
         )
 
 
@@ -3767,7 +3781,7 @@ HELP_PAGES = [
         "`/bag` or `/inventory` — View your items\n"
         "`/techniques` — View learned techniques\n"
         "`/equip [item]` — Equip a weapon/armor\n"
-        "`/unequip [name]` or `/unequip all` — Remove equipped gear, character, domain, or cosmetic\n"
+        "`/unequip [name]` or `/unequip all` — Remove equipped gear, character, domain, cosmetic, or learned skill/technique/move (the scroll returns to your bag)\n"
         "`/learn [skill]` — Learn a technique from inventory\n"
         "`/use [item name]` — Use a consumable/elixir/special item\n"
         "`/use Domain Expansion Blueprint [name]` — Create your domain\n"

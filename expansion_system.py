@@ -106,6 +106,9 @@ class ExpansionSystem:
                 if player:
                     p["clan"] = player.get("clan_key")
                     p["innate_technique"] = player.get("innate_technique")
+                    saved_materials = player.get("materials") or {}
+                    if isinstance(saved_materials, dict):
+                        p["materials"] = {str(k): int(v) for k, v in saved_materials.items() if int(v) > 0}
                     saved_gear = player.get("gear") or []
                     if isinstance(saved_gear, list):
                         p["gear"] = saved_gear
@@ -188,6 +191,18 @@ class ExpansionSystem:
         return False, "Not enough mastery to achieve Maximum Technique."
 
     def rct(self, user_id, mode):
+        p = self._ensure(user_id)
+        if self.db:
+            player = self.db.get_player(user_id)
+            if not player:
+                return False, "Use /start first."
+            if str(mode).casefold() not in {"heal", "restore"}:
+                return False, "RCT mode must be `heal` or `restore`."
+            before = int(player.get("hp", 0) or 0)
+            self.db.heal_player(user_id)
+            refreshed = self.db.get_player(user_id) or player
+            return True, f"RCT ({mode}) restored {max(0, int(refreshed.get('hp', before)) - before)} HP."
+        p["last_rct"] = str(mode)
         return True, f"RCT ({mode}) performed."
 
     def black_flash(self, user_id, timing):
@@ -714,8 +729,8 @@ class ExpansionSystem:
 
     def recipes(self):
         return [
-            {"name": "Healing Potion",      "requirements": "3 Herbs"},
-            {"name": "Cursed Energy Tonic",  "requirements": "2 Essence + 1 Scrap"},
+            {"name": "Healing Potion", "requirements": "3 Herbs", "output": "Health Potion"},
+            {"name": "Cursed Energy Tonic", "requirements": "2 Essence + 1 Scrap", "output": "Cursed Energy Potion"},
         ]
 
     def material_summary(self, user_id):
@@ -725,17 +740,47 @@ class ExpansionSystem:
         return "\n".join(f"• {k}: {v}" for k, v in p["materials"].items())
 
     def craft(self, user_id, recipe):
-        if recipe.lower() == "healing potion":
-            return True, "Crafted Healing Potion."
-        if recipe.lower() == "cursed energy tonic":
-            return True, "Crafted Cursed Energy Tonic."
-        return False, "Recipe unknown or requirements unmet."
+        normalized = " ".join(str(recipe or "").casefold().split())
+        recipes = {
+            "healing potion": ({"Herb": 3}, "Health Potion"),
+            "health potion": ({"Herb": 3}, "Health Potion"),
+            "cursed energy tonic": ({"Essence": 2, "Scrap": 1}, "Cursed Energy Potion"),
+            "cursed energy potion": ({"Essence": 2, "Scrap": 1}, "Cursed Energy Potion"),
+        }
+        recipe_data = recipes.get(normalized)
+        if not recipe_data:
+            return False, "Recipe unknown. Use `/craft` to see available recipes."
+        requirements, output_name = recipe_data
+        p = self._ensure(user_id)
+        materials = p.setdefault("materials", {})
+        missing = [f"{amount} {name}" for name, amount in requirements.items()
+                   if int(materials.get(name, 0)) < amount]
+        if missing:
+            return False, "Not enough materials: " + ", ".join(missing) + "."
+
+        item = None
+        if self.db:
+            item = self.db.get_shop_item_by_name(output_name)
+            if not item:
+                return False, f"Crafting output {output_name} is unavailable."
+
+        # Consume only after validation, then put a real usable shop item in the
+        # player's inventory. This makes crafting have a durable, observable
+        # result instead of merely returning a success message.
+        for name, amount in requirements.items():
+            materials[name] = int(materials.get(name, 0)) - amount
+        if self.db:
+            self.db.update_materials(user_id, materials)
+            self.db.add_to_inventory(user_id, int(item["id"]))
+        return True, f"Crafted {output_name}. It was added to your inventory; use `/use {output_name}`."
 
     def enchant(self, user_id, gear_name, effect_name):
         p = self._ensure(user_id)
         for g in p.get("gear", []):
             if g["gear_name"].lower() == gear_name.lower():
                 g["enchant"] = effect_name
+                if self.db:
+                    self.db.save_gear(user_id, p["gear"])
                 return True, f"Enchanted {gear_name} with {effect_name}!"
         return False, f"Gear '{gear_name}' not found in your inventory."
 
@@ -817,11 +862,21 @@ class ExpansionSystem:
     # ─── Culling / prestige / endgame ────────────────────────────────────────
 
     def culling(self, user_id, action, colony):
-        return True, (
-            "⚔️ **Culling Game** is active!\n"
-            "Eliminate cursed spirits and earn colony points.\n"
-            "Use `/battle` to participate and gain ranking."
-        )
+        p = self._ensure(user_id)
+        action = str(action or "status").casefold()
+        if action in {"enter", "join", "start"}:
+            if not colony:
+                return False, "Choose a colony: `/culling enter Tokyo`."
+            p["culling_colony"] = colony
+            return True, f"Entered the **{colony}** colony. Win battles to earn points."
+        points = int(p.get("culling_points", 0))
+        if action in {"status", "leaderboard", "points"}:
+            colony_name = p.get("culling_colony") or "none"
+            return True, (
+                f"⚔️ **Culling Game**\nColony: **{colony_name}**\n"
+                f"Your points: **{points}**\nUse `/culling enter <colony>` to participate."
+            )
+        return False, "Usage: `/culling`, `/culling enter <colony>`, or `/culling points`."
 
     def prestige(self, user_id):
         p = self._ensure(user_id)
@@ -920,6 +975,8 @@ class ExpansionSystem:
         mat, amount = random.choice(table)
         p = self._ensure(user_id)
         p.setdefault("materials", {})[mat] = p["materials"].get(mat, 0) + amount
+        if self.db:
+            self.db.update_materials(user_id, p["materials"])
         return mat, amount
 
     def awaken_from_trigger(self, user_id, trigger):
