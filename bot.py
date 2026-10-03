@@ -210,7 +210,8 @@ def _mark_ultimate_domain(player: dict, move: dict) -> dict:
             move['domain_locked'] = True
             move['domain_unlock_level'] = DOMAIN_MIN_LEVEL
             move['domain_lock_reason'] = _domain_gate(player)[1]
-        elif character_id in ELITE_CHARACTER_IDS:
+        else:
+            # Domain Expansions are always lethal, regardless of character.
             move['ultimate_domain'] = True
             move['instant_defeat'] = True
             move['damage_override'] = ULTIMATE_DOMAIN_DAMAGE
