@@ -204,17 +204,24 @@ def _mark_ultimate_domain(player: dict, move: dict) -> dict:
     move = dict(move)
     name = str(move.get('name') or '').lower()
     character_id = player.get('character_id')
-    if 'domain' in name:
+    is_escanor_ultimate = (
+        character_id == 25
+        and 'the one' in name
+        and 'ultimate' in name
+    )
+    if 'domain' in name or is_escanor_ultimate:
         eligible, _ = _domain_gate(player)
-        if not eligible:
-            move['domain_locked'] = True
-            move['domain_unlock_level'] = DOMAIN_MIN_LEVEL
-            move['domain_lock_reason'] = _domain_gate(player)[1]
-        else:
-            # Domain Expansions are always lethal, regardless of character.
+        # Escanor's noon finisher is a domain-equivalent signature move. It
+        # uses the same gate, lethal flags, and exact damage override as Gojo
+        # and Sukuna domains—there is no reduced multiplier path.
+        if eligible:
             move['ultimate_domain'] = True
             move['instant_defeat'] = True
             move['damage_override'] = ULTIMATE_DOMAIN_DAMAGE
+        else:
+            move['domain_locked'] = True
+            move['domain_unlock_level'] = DOMAIN_MIN_LEVEL
+            move['domain_lock_reason'] = _domain_gate(player)[1]
     elif character_id == 4:
         move['damage_multiplier'] = round(float(move.get('damage_multiplier', move.get('dmg_mult', 1.0))) * GOJO_MOVE_MULTIPLIER, 2)
         move['dmg_mult'] = move['damage_multiplier']
@@ -225,10 +232,8 @@ def _mark_ultimate_domain(player: dict, move: dict) -> dict:
         move['damage_multiplier'] = round(float(move.get('damage_multiplier', move.get('dmg_mult', 1.0))) * SUKUNA_MOVE_MULTIPLIER, 2)
         move['dmg_mult'] = move['damage_multiplier']
     elif character_id == 25:
-        # Escanor's signature finisher must retain its advertised ×25 power.
-        if any(token in name for token in ('cruel sun', 'the one', 'ultimate')):
-            move['damage_multiplier'] = 25.0
-            move['dmg_mult'] = 25.0
+        move['damage_multiplier'] = 25.0
+        move['dmg_mult'] = 25.0
     elif character_id not in ELITE_CHARACTER_IDS and not _is_domain_move_name(name):
         # Keep ordinary characters competitive; domain behavior is unchanged.
         move['damage_multiplier'] = min(

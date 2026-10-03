@@ -5,6 +5,7 @@ BOT = (ROOT / 'bot.py').read_text()
 DB = (ROOT / 'database.py').read_text()
 EXPANSION = (ROOT / 'expansion_system.py').read_text()
 ENGINE = (ROOT / 'game_engine.py').read_text()
+CONFIG = (ROOT / 'config.py').read_text()
 
 assert 'CommandHandler("adminendbattle", adminendbattle_command)' in BOT
 assert 'CommandHandler("buy", buy_command)' in BOT
@@ -22,4 +23,9 @@ assert 'generate_battle_gif' not in BOT
 assert 'reply_animation' not in BOT
 assert 'reply_video' not in BOT
 assert 'BATTLE_GIF_URLS' not in BOT
+assert 'ULTIMATE_DOMAIN_DAMAGE = 999999999' in CONFIG
+assert "is_escanor_ultimate" in BOT
+assert "move['damage_override'] = ULTIMATE_DOMAIN_DAMAGE" in BOT
+assert "move['ultimate_domain'] = True" in BOT
+assert "move['instant_defeat'] = True" in BOT
 print('requested bot-fix assertions passed')
