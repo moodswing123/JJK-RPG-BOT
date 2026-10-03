@@ -61,6 +61,9 @@ assert "`/shikigami dismiss <name>` / `/shikigami train <name>`" in BOT
 assert "already at full health" in EXPANSION
 assert "Cosmetic name cannot be empty" in EXPANSION
 assert "def update_cosmetics" in DB
+assert "COSMETIC_CATALOG" in EXPANSION
+assert "Unknown cosmetic" in EXPANSION
+assert "Gojo Six Eyes" in EXPANSION
 assert "owner_clan_command" in BOT
 assert "(r'^\\.clan(?:\\s|$)', owner_clan_command)" in BOT
 assert 'def rename_clan' in DB

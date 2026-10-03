@@ -71,6 +71,57 @@ SHIKIGAMI_RULES = {
     "mahoraga": {"name": "Mahoraga", "aliases": ("mahoraga", "eight handled sword", "eight handled wheel"), "effect": "+35% damage, but costs 8% current HP per attack.", "multiplier": 1.35, "hp_cost_ratio": 0.08},
 }
 
+COSMETIC_CATALOG = {
+    "gojo six eyes": {
+        "name": "Gojo Six Eyes", "aliases": ("gojo six eyes", "six eyes"),
+        "description": "A luminous Six Eyes aura surrounding your profile and battle display.",
+    },
+    "sukuna markings": {
+        "name": "Sukuna Markings", "aliases": ("sukuna markings", "sukuna marks"),
+        "description": "Sukuna's iconic cursed markings.",
+    },
+    "ryomen sukuna aura": {
+        "name": "Ryomen Sukuna Aura", "aliases": ("ryomen sukuna aura", "sukuna aura"),
+        "description": "A dark King of Curses aura for your profile.",
+    },
+    "toji heavenly shadow": {
+        "name": "Toji Heavenly Shadow", "aliases": ("toji heavenly shadow", "toji shadow"),
+        "description": "A weapon-master shadow effect inspired by Toji Fushiguro.",
+    },
+    "maki cursed flame": {
+        "name": "Maki Cursed Flame", "aliases": ("maki cursed flame", "maki flame"),
+        "description": "A blazing awakened-warrior visual effect.",
+    },
+    "yuta rika": {
+        "name": "Yuta & Rika", "aliases": ("yuta rika", "rika"),
+        "description": "Rika's ring and cursed-spirit aura.",
+    },
+    "mahito patchwork": {
+        "name": "Mahito Patchwork", "aliases": ("mahito patchwork", "patchwork"),
+        "description": "A stitched transfigured-soul visual effect.",
+    },
+    "nobara rose": {
+        "name": "Nobara Rose", "aliases": ("nobara rose", "rose"),
+        "description": "A rose-and-nail cursed-energy effect.",
+    },
+    "nanami overtime": {
+        "name": "Nanami Overtime", "aliases": ("nanami overtime", "overtime aura"),
+        "description": "A restrained overtime glow inspired by Nanami.",
+    },
+    "ten shadows": {
+        "name": "Ten Shadows", "aliases": ("ten shadows", "shadow technique"),
+        "description": "A shikigami-shadow aura for Ten Shadows users.",
+    },
+    "domain barrier": {
+        "name": "Domain Barrier", "aliases": ("domain barrier", "barrier"),
+        "description": "A rotating domain-barrier profile frame.",
+    },
+    "black flash": {
+        "name": "Black Flash", "aliases": ("black flash", "black flash effect"),
+        "description": "A crackling black-and-red impact effect.",
+    },
+}
+
 class ExpansionSystem:
     """
     ExpansionSystem — in-memory world/progression/gear/technique/clan/market/raid system.
@@ -1173,15 +1224,26 @@ class ExpansionSystem:
 
     def cosmetics(self, user_id):
         p = self._ensure(user_id)
-        return [{"name": c if isinstance(c, str) else c.get("cosmetic_name", "?"),
-                 "kind": "skin", "description": "Visual cosmetic.", "unlocked_at": True}
-                for c in p.get("cosmetics", [])]
+        unlocked = {
+            (c if isinstance(c, str) else c.get("cosmetic_name", "")).casefold()
+            for c in p.get("cosmetics", [])
+        }
+        return [{"name": item["name"], "kind": "skin", "description": item["description"],
+                 "unlocked_at": item["name"].casefold() in unlocked}
+                for item in COSMETIC_CATALOG.values()]
 
     def unlock_cosmetic(self, user_id, name):
         p = self._ensure(user_id)
         name = " ".join(str(name or "").split()).strip()
         if not name:
             return False, "Cosmetic name cannot be empty. Use `/cosmetics` to view your collection."
+        normalized = name.casefold()
+        catalog_item = next((item for item in COSMETIC_CATALOG.values()
+                             if normalized in {alias.casefold() for alias in item["aliases"]}), None)
+        if not catalog_item:
+            available = ", ".join(item["name"] for item in COSMETIC_CATALOG.values())
+            return False, f"Unknown cosmetic. Use `/cosmetics` to view the available catalog.\nAvailable: {available}"
+        name = catalog_item["name"]
         cosmetics = p.setdefault("cosmetics", [])
         if any((c if isinstance(c, str) else c.get("cosmetic_name", "")).casefold() == name.casefold() for c in cosmetics):
             return False, f"Cosmetic **{name}** is already unlocked."

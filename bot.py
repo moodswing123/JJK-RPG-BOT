@@ -1299,7 +1299,7 @@ async def cosmetics_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
             update,
             "🎨 **Cosmetics Collection**\n" + text
             + "\n\nUnlock with `/cosmetics unlock <name>` and equip with "
-            "`/cosmetics equip <name>`."
+            "`/cosmetics equip <name>`. Use `/cosmetics` to see all available cosmetics."
         )
         return
     action = context.args[0].lower()
