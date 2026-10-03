@@ -97,9 +97,24 @@ class Database:
                     faction     TEXT,
                     last_active_at TEXT,
                     clan_key    TEXT,
-                    innate_technique TEXT
+                    innate_technique TEXT,
+                    total_battles INTEGER DEFAULT 0,
+                    pvp_wins INTEGER DEFAULT 0,
+                    combo_milestones INTEGER DEFAULT 0,
+                    best_combo INTEGER DEFAULT 0,
+                    perfect_moments INTEGER DEFAULT 0,
+                    black_flash_moments INTEGER DEFAULT 0
                 )
             """)
+            for column, definition in (
+                ('total_battles', 'INTEGER DEFAULT 0'),
+                ('pvp_wins', 'INTEGER DEFAULT 0'),
+                ('combo_milestones', 'INTEGER DEFAULT 0'),
+                ('best_combo', 'INTEGER DEFAULT 0'),
+                ('perfect_moments', 'INTEGER DEFAULT 0'),
+                ('black_flash_moments', 'INTEGER DEFAULT 0'),
+            ):
+                conn.execute(f"ALTER TABLE players ADD COLUMN IF NOT EXISTS {column} {definition}")
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS dashboard_credentials (
                     user_id       BIGINT PRIMARY KEY REFERENCES players(user_id) ON DELETE CASCADE,
@@ -193,11 +208,23 @@ class Database:
                     round       INTEGER DEFAULT 1,
                     p1_move     TEXT,
                     p2_move     TEXT,
+                    p1_combo    INTEGER DEFAULT 0,
+                    p2_combo    INTEGER DEFAULT 0,
+                    p1_perfects INTEGER DEFAULT 0,
+                    p2_perfects INTEGER DEFAULT 0,
+                    p1_black_flashes INTEGER DEFAULT 0,
+                    p2_black_flashes INTEGER DEFAULT 0,
                     status      TEXT DEFAULT 'active',
                     first_attacker BIGINT,
                     created_at  TEXT
                 )
             """)
+            for column, definition in (
+                ('p1_combo', 'INTEGER DEFAULT 0'), ('p2_combo', 'INTEGER DEFAULT 0'),
+                ('p1_perfects', 'INTEGER DEFAULT 0'), ('p2_perfects', 'INTEGER DEFAULT 0'),
+                ('p1_black_flashes', 'INTEGER DEFAULT 0'), ('p2_black_flashes', 'INTEGER DEFAULT 0'),
+            ):
+                conn.execute(f"ALTER TABLE pvp_battles ADD COLUMN IF NOT EXISTS {column} {definition}")
             conn.execute("""
                 CREATE TABLE IF NOT EXISTS missions (
                     id          SERIAL PRIMARY KEY,
@@ -1375,6 +1402,36 @@ class Database:
         with self._conn() as conn:
             conn.execute("UPDATE players SET losses=losses+1 WHERE user_id=%s", (user_id,))
 
+    def record_battle_statistics(self, user_id: int, combo: int = 0,
+                                 perfect: bool = False, black_flash: bool = False,
+                                 pvp_win: bool = False):
+        """Persist the small set of statistics used by Domain progression."""
+        combo = max(0, int(combo or 0))
+        milestones = int(combo >= 3) + int(combo >= 5)
+        with self._conn() as conn:
+            conn.execute(
+                """UPDATE players SET total_battles=total_battles+1,
+                   pvp_wins=pvp_wins+%s,
+                   combo_milestones=combo_milestones+%s,
+                   best_combo=GREATEST(best_combo,%s),
+                   perfect_moments=perfect_moments+%s,
+                   black_flash_moments=black_flash_moments+%s
+                   WHERE user_id=%s""",
+                (int(bool(pvp_win)), milestones, combo, max(0, int(perfect or 0)),
+                 max(0, int(black_flash or 0)), user_id)
+            )
+
+    def get_battle_statistics(self, user_id: int) -> Dict:
+        player = self.get_player(user_id) or {}
+        return {
+            'total_battles': int(player.get('total_battles', 0) or 0),
+            'pvp_wins': int(player.get('pvp_wins', 0) or 0),
+            'combo_milestones': int(player.get('combo_milestones', 0) or 0),
+            'best_combo': int(player.get('best_combo', 0) or 0),
+            'perfect_moments': int(player.get('perfect_moments', 0) or 0),
+            'black_flash_moments': int(player.get('black_flash_moments', 0) or 0),
+        }
+
     def add_to_inventory(self, user_id: int, item_id: int):
         player = self.get_player(user_id)
         if not player:
@@ -1863,14 +1920,20 @@ class Database:
         return self.get_battle_by_id(battle_id)
 
     def advance_pvp_round(self, battle_id: int, p1_hp: int, p2_hp: int,
-                          p1_ce: int, p2_ce: int) -> Optional[Dict]:
+                          p1_ce: int, p2_ce: int, **stats) -> Optional[Dict]:
         with self._conn() as conn:
             # Always clear both moves when advancing to the next round so
             # neither player is permanently locked if they used Domain Expansion.
             conn.execute(
                 """UPDATE pvp_battles SET player1_hp=%s,player2_hp=%s,player1_ce=%s,player2_ce=%s,
+                   p1_combo=%s,p2_combo=%s,p1_perfects=%s,p2_perfects=%s,
+                   p1_black_flashes=%s,p2_black_flashes=%s,
                    p1_move=NULL,p2_move=NULL,round=round+1 WHERE battle_id=%s""",
-                (p1_hp, p2_hp, p1_ce, p2_ce, battle_id)
+                (p1_hp, p2_hp, p1_ce, p2_ce,
+                 int(stats.get('p1_combo', 0)), int(stats.get('p2_combo', 0)),
+                 int(stats.get('p1_perfects', 0)), int(stats.get('p2_perfects', 0)),
+                 int(stats.get('p1_black_flashes', 0)), int(stats.get('p2_black_flashes', 0)),
+                 battle_id)
             )
         return self.get_battle_by_id(battle_id)
 

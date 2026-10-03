@@ -228,6 +228,23 @@ class ExpansionSystem:
 
     # ─── Domain ──────────────────────────────────────────────────────────────
 
+    @staticmethod
+    def _domain_requirements(player):
+        """Return unmet supporting milestones for Domain Expansion."""
+        if not player:
+            return []
+        pvp_wins = int(player.get('pvp_wins', 0) or 0)
+        combo_milestones = int(player.get('combo_milestones', 0) or 0)
+        perfect_moments = int(player.get('perfect_moments', 0) or 0)
+        unmet = []
+        if pvp_wins < 100:
+            unmet.append(f"100 PvP wins ({100 - pvp_wins} remaining)")
+        if combo_milestones < 25:
+            unmet.append(f"25 combo milestones ({25 - combo_milestones} remaining)")
+        if perfect_moments < 10:
+            unmet.append(f"10 Perfect/Black Flash moments ({10 - perfect_moments} remaining)")
+        return unmet
+
     def progress(self, user_id):
         p = self._ensure(user_id)
         # Refresh persisted domain progress so wins earned by gameplay are
@@ -249,6 +266,7 @@ class ExpansionSystem:
         dom = p.get("domain")
         player = self.db.get_player(user_id) if self.db else None
         total_wins = int(player.get("wins", 0)) if player else 0
+        supporting_requirements = self._domain_requirements(player)
         if dom and int(dom.get("refinement", 0)) > 0:
             wins_at_unlock = int(dom.get("wins_at_unlock", 0))
             cycle_wins = max(0, total_wins - wins_at_unlock)
@@ -266,6 +284,7 @@ class ExpansionSystem:
             "total_wins":        total_wins,
             "battle_progress":   battle_progress,
             "battles_required":  500,
+            "supporting_requirements": supporting_requirements,
         }
 
     def unlock_domain(self, user_id):
@@ -281,6 +300,9 @@ class ExpansionSystem:
         wins = int(player.get("wins", 0)) if player else 0
         if wins < 500:
             return False, f"Domain Expansion requires Refinement 1 — you need {500 - wins} more wins."
+        unmet = self._domain_requirements(player)
+        if unmet:
+            return False, "Domain Expansion also requires: " + "; ".join(unmet) + "."
         p = self._ensure(user_id)
         if self.db and self.db.get_user_domain(user_id):
             return False, "Your Domain is already unlocked."
@@ -293,7 +315,10 @@ class ExpansionSystem:
         p = self._ensure(user_id)
         player = self.db.get_player(user_id) if self.db else None
         level = int(player.get("level", 1)) if player else 1
-        eligible = level >= 90 and bool(p.get("innate_technique"))
+        eligible = (
+            level >= 90 and bool(p.get("innate_technique"))
+            and not self._domain_requirements(player)
+        )
         self.db.add_win(
             user_id,
             domain_name=f"{p['innate_technique']} Domain" if p.get("innate_technique") else "Domain Expansion",
@@ -316,6 +341,9 @@ class ExpansionSystem:
                 return {"winner": None, "score": "Domain clash requires level 90+"}
             if player and int(player.get("wins", 0)) < 500:
                 return {"winner": None, "score": "Domain clash requires Refinement 1 (500 wins)"}
+            unmet = self._domain_requirements(player)
+            if unmet:
+                return {"winner": None, "score": "Domain clash requires: " + "; ".join(unmet)}
         p = self._ensure(user_id)
         o = self._ensure(opponent_id)
         p_dom = p.get("domain") or {}
@@ -335,6 +363,9 @@ class ExpansionSystem:
             return False, "Domain Expansion is restricted to level 90 and above."
         if player and int(player.get("wins", 0)) < 500:
             return False, f"Domain Expansion requires Refinement 1 — you need {500 - int(player.get('wins', 0))} more wins."
+        unmet = self._domain_requirements(player)
+        if unmet:
+            return False, "Domain Expansion also requires: " + "; ".join(unmet) + "."
         p = self._ensure(user_id)
         dom = p.get("domain")
         if not dom or not dom.get("equipped"):

@@ -346,14 +346,75 @@ def _weighted_scroll_sample(candidates: list, count: int, weights: dict) -> list
     return selected
 
 
+def _attack_category(move: dict | None) -> str:
+    """Classify moves into the three easy-to-learn battle archetypes."""
+    name = str((move or {}).get('name') or '').lower()
+    if any(token in name for token in ('defend', 'barrier', 'infinity', 'reverse cursed')):
+        return 'defensive'
+    if any(token in name for token in ('purple', 'domain', 'flame', 'cruel sun', 'heavy', 'maximum')):
+        return 'heavy'
+    return 'fast'
+
+
+COUNTERED_BY = {'fast': 'defensive', 'heavy': 'fast', 'defensive': 'heavy'}
+
+
+def _strategy_multiplier(move: dict, defender_move: dict | None = None,
+                         combo: int = 0) -> tuple[float, bool, bool, str]:
+    """Return counter, combo, and small perfect-hit bonuses for one attack."""
+    category = _attack_category(move)
+    multiplier = 1.0
+    advantage = bool(defender_move and COUNTERED_BY.get(_attack_category(defender_move)) == category)
+    if advantage:
+        multiplier *= 1.15
+    if combo >= 3:
+        multiplier *= 1.05
+    if combo >= 5:
+        multiplier *= 1.05
+    perfect = random.random() < (0.04 + (0.04 if advantage else 0.0) + (0.02 if combo >= 3 else 0.0))
+    black_flash = perfect and combo >= 3 and random.random() < 0.35
+    if perfect:
+        multiplier *= 1.25 if not black_flash else 1.50
+    label = category.title()
+    if advantage:
+        label += ' counter'
+    if perfect:
+        label += ' — Black Flash' if black_flash else ' — Perfect timing'
+    return multiplier, perfect, black_flash, label
+
+
+def _difficulty_reward_multiplier(player: dict, opponent: dict | None = None) -> float:
+    """Pay a modest bonus for defeating a comparably or more powerful opponent."""
+    if not opponent:
+        return 1.0
+    player_power = (int(player.get('attack', 1)) * 2 + int(player.get('defense', 1))
+                    + int(player.get('speed', 1)) + int(player.get('max_hp', 1)) // 10)
+    opponent_power = (int(opponent.get('attack', 1)) * 2 + int(opponent.get('defense', 1))
+                      + int(opponent.get('speed', 1)) + int(opponent.get('max_hp', 1)) // 10)
+    if opponent_power >= player_power * 1.35:
+        return 1.50
+    if opponent_power >= player_power * 1.10:
+        return 1.25
+    return 1.0
+
+
 def _domain_gate(player: dict) -> tuple[bool, str]:
-    """Every domain path requires level 90 and Refinement 1 (500 wins)."""
+    """Every domain path requires level, wins, PvP, combo, and perfect-hit milestones."""
     level = int(player.get('level', 1) or 1)
     wins = int(player.get('wins', 0) or 0)
+    pvp_wins = int(player.get('pvp_wins', 0) or 0)
+    combo_milestones = int(player.get('combo_milestones', 0) or 0)
+    perfect_moments = int(player.get('perfect_moments', 0) or 0)
     if level < DOMAIN_MIN_LEVEL:
         return False, f"Domain Expansion unlocks at Level {DOMAIN_MIN_LEVEL}."
     if wins < 500:
         return False, f"Domain Expansion requires Refinement 1 — you need {500 - wins} more wins."
+    if pvp_wins < 100:
+        return False, f"Domain Expansion requires 100 PvP wins — you need {100 - pvp_wins} more."
+    if combo_milestones < 25:
+        return False, f"Domain Expansion requires 25 combo milestones — you need {25 - combo_milestones} more."
+    if perfect_moments < 10:
+        return False, f"Domain Expansion requires 10 Perfect/Black Flash moments — you need {10 - perfect_moments} more."
     return True, ''
 
 
@@ -620,6 +681,13 @@ async def domain_expansion_command(update: Update, context: ContextTypes.DEFAULT
             requirements.append(f"Level {DOMAIN_MIN_LEVEL} (you are Level {level})")
         if total_wins < 500:
             requirements.append(f"500 wins (you need {500 - total_wins} more)")
+        stats = db.get_battle_statistics(user.id)
+        if stats['pvp_wins'] < 100:
+            requirements.append(f"100 PvP wins (you need {100 - stats['pvp_wins']} more)")
+        if stats['combo_milestones'] < 25:
+            requirements.append(f"25 combo milestones (you need {25 - stats['combo_milestones']} more)")
+        if stats['perfect_moments'] < 10:
+            requirements.append(f"10 Perfect/Black Flash moments (you need {10 - stats['perfect_moments']} more)")
         eligibility_text = (
             "✅ You meet the domain requirements. Use `/a domain` in battle."
             if not requirements else
@@ -640,6 +708,8 @@ async def domain_expansion_command(update: Update, context: ContextTypes.DEFAULT
             f"Domain: {p['domain_name'] or 'Not unlocked'}\n"
             f"Refinement: {refinement}\n"
             f"Mastery: {p['domain_mastery']}/100\n"
+            f"Battles: {stats['total_battles']} | PvP wins: {stats['pvp_wins']}\n"
+            f"Best combo: {stats['best_combo']} | Perfect moments: {stats['perfect_moments']}\n"
             f"{eligibility_text}\n"
             + next_text
             + (
@@ -1593,7 +1663,9 @@ async def attack_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def _handle_pve_move(update, context, player, battle, move_input: str):
     user = update.effective_user
     spirit = battle['spirit']
-
+    battle.setdefault('combo', 0)
+    battle.setdefault('perfect_moments', 0)
+    battle.setdefault('black_flash_moments', 0)
     move, err = _resolve_move(player, move_input)
     if err:
         await update.effective_message.reply_text(err, parse_mode='Markdown')
@@ -1636,6 +1708,7 @@ async def _handle_pve_move(update, context, player, battle, move_input: str):
                 {'name': spirit['name'], 'grade': spirit['grade']}, battle.get('turn', 1)
             )
             db.update_hp(user.id, 0)
+            db.record_battle_statistics(user.id)
             context.user_data.pop('pve_battle', None)
             await update.effective_message.reply_text(
                 f"💀 **DEFEAT...**\n\n{initiative_text}The faster curse struck before you could act.\n🔄 Use /heal to recover.",
@@ -1651,9 +1724,18 @@ async def _handle_pve_move(update, context, player, battle, move_input: str):
     else:
         battle_result = BattleResult.VICTORY
         damage = _calculate_move_damage(player, spirit, move, spirit['hp'])
+        strategy_multiplier, perfect, black_flash, strategy_text = _strategy_multiplier(
+            move, combo=battle['combo']
+        )
+        damage = max(1, int(damage * strategy_multiplier))
+        battle['combo'] += 1
+        battle['perfect_moments'] += int(perfect)
+        battle['black_flash_moments'] += int(black_flash)
         damage, expansion_text = expansion.combat_effect(user.id, move['name'], damage)
     battle['result'] = battle_result.value
     action_text = f"🌀 **{move['name']}** — {damage} damage!"
+    if not move.get('ultimate_domain'):
+        action_text += f" ({strategy_text})"
     if expansion_text:
         action_text += f"\n✨ {expansion_text}"
 
@@ -1674,9 +1756,13 @@ async def _handle_pve_move(update, context, player, battle, move_input: str):
             dict(spirit, hp=0), db.get_character(player.get('character_id')),
             {'name': spirit['name'], 'grade': spirit['grade']}, battle.get('turn', 1)
         )
-        battle_yen = _battle_yen(spirit['reward'])
+        battle_yen = _battle_yen(int(spirit['reward'] * _difficulty_reward_multiplier(player, spirit)))
         db.add_yen(user.id, battle_yen)
         db.add_xp(user.id, spirit['xp'])
+        db.record_battle_statistics(
+            user.id, battle.get('combo', 0), battle.get('perfect_moments', 0),
+            battle.get('black_flash_moments', 0)
+        )
         expansion.record_battle_win(user.id)
         db.update_mission_progress(user.id, 'battle_wins')
         db.update_mission_progress(user.id, 'yen_earned', battle_yen)
@@ -1737,6 +1823,7 @@ async def _handle_pve_move(update, context, player, battle, move_input: str):
                                           target_max_hp=player['max_hp'],
                                           defender_modifiers=player_def_mod)
     battle['player_hp'] -= spirit_damage
+    battle['combo'] = 0
     battle['turn'] += 1
 
     if battle['player_hp'] <= 0:
@@ -1747,6 +1834,7 @@ async def _handle_pve_move(update, context, player, battle, move_input: str):
             {'name': spirit['name'], 'grade': spirit['grade']}, battle['turn']
         )
         db.update_hp(user.id, 0)
+        db.record_battle_statistics(user.id, battle.get('combo', 0))
         awakening = expansion.awaken_from_trigger(user.id, "near_death")
         awakening_text = f"✨ {awakening}\n" if awakening else ""
         context.user_data.pop('pve_battle', None)
@@ -1784,6 +1872,9 @@ async def _handle_pve_move(update, context, player, battle, move_input: str):
 async def _handle_bot_battle_move(update, context, player, battle, move_input: str):
     user = update.effective_user
     bot_player = battle['bot_player']
+    battle.setdefault('combo', 0)
+    battle.setdefault('perfect_moments', 0)
+    battle.setdefault('black_flash_moments', 0)
 
     move, err = _resolve_move(player, move_input)
     if err:
@@ -1817,9 +1908,18 @@ async def _handle_bot_battle_move(update, context, player, battle, move_input: s
     else:
         battle_result = BattleResult.VICTORY
         damage = _calculate_move_damage(player, bot_player, move, bot_player['max_hp'])
+        strategy_multiplier, perfect, black_flash, strategy_text = _strategy_multiplier(
+            move, combo=battle['combo']
+        )
+        damage = max(1, int(damage * strategy_multiplier))
+        battle['combo'] += 1
+        battle['perfect_moments'] += int(perfect)
+        battle['black_flash_moments'] += int(black_flash)
         damage, expansion_text = expansion.combat_effect(user.id, move['name'], damage)
     battle['result'] = battle_result.value
     action_text = f"🌀 **{move['name']}** — {damage} damage!"
+    if not move.get('ultimate_domain'):
+        action_text += f" ({strategy_text})"
     if expansion_text:
         action_text += f"\n✨ {expansion_text}"
 
@@ -1834,6 +1934,7 @@ async def _handle_bot_battle_move(update, context, player, battle, move_input: s
 
     if battle['bot_hp'] <= 0:
         base_reward = max(2000, int(4000 * (player['level'] / 10)))
+        base_reward = int(base_reward * _difficulty_reward_multiplier(player, bot_player))
         reward = _battle_yen(base_reward)
         xp_gain = int(base_reward * 0.5)
         battle['bot_reward_yen'] = battle.get('bot_reward_yen', 0) + reward
@@ -1888,6 +1989,10 @@ async def _handle_bot_battle_move(update, context, player, battle, move_input: s
         )
         db.add_yen(user.id, battle['bot_reward_yen'])
         db.add_xp(user.id, battle['bot_reward_xp'])
+        db.record_battle_statistics(
+            user.id, battle.get('combo', 0), battle.get('perfect_moments', 0),
+            battle.get('black_flash_moments', 0)
+        )
         for _ in range(battle['bot_defeats']):
             expansion.record_battle_win(user.id)
         db.update_mission_progress(user.id, 'pvp_wins', battle['bot_defeats'])
@@ -1936,6 +2041,7 @@ async def _handle_bot_battle_move(update, context, player, battle, move_input: s
         bot_text = "🤖 Bot defended — no damage!"
 
     battle['player_hp'] -= bot_dmg
+    battle['combo'] = 0
     battle['turn'] += 1
 
     if battle['player_hp'] <= 0:
@@ -1947,6 +2053,7 @@ async def _handle_bot_battle_move(update, context, player, battle, move_input: s
         )
         db.update_hp(user.id, 0)
         db.add_loss(user.id)
+        db.record_battle_statistics(user.id)
         context.user_data.pop('bot_battle', None)
         await update.effective_message.reply_text(
             f"💀 **DEFEAT BY THE BOT!**\n\n"
@@ -2078,6 +2185,24 @@ async def _resolve_pvp_round(update, context, battle, p1, p2, p1_tag, p2_tag):
 
     p1_dmg, p1_ce_used, p1_label, p1_instant = _calc(p1, p2, p1_move, p1_ce)
     p2_dmg, p2_ce_used, p2_label, p2_instant = _calc(p2, p1, p2_move, p2_ce)
+    p1_obj, _ = _resolve_move(p1, p1_move)
+    p2_obj, _ = _resolve_move(p2, p2_move)
+    p1_obj = p1_obj or {'name': 'Basic Attack', 'damage_multiplier': 1.0}
+    p2_obj = p2_obj or {'name': 'Basic Attack', 'damage_multiplier': 1.0}
+    p1_strategy = _strategy_multiplier(p1_obj, p2_obj, int(battle.get('p1_combo', 0) or 0))
+    p2_strategy = _strategy_multiplier(p2_obj, p1_obj, int(battle.get('p2_combo', 0) or 0))
+    if p1_instant:
+        p1_strategy = (1.0, False, False, 'Domain')
+    if p2_instant:
+        p2_strategy = (1.0, False, False, 'Domain')
+    if not p1_instant:
+        p1_dmg = max(1, int(p1_dmg * p1_strategy[0]))
+        p1_label += f" ({p1_strategy[3]})"
+    if not p2_instant:
+        p2_dmg = max(1, int(p2_dmg * p2_strategy[0]))
+        p2_label += f" ({p2_strategy[3]})"
+    p1_combo = int(battle.get('p1_combo', 0) or 0) + (0 if p1_instant else 1)
+    p2_combo = int(battle.get('p2_combo', 0) or 0) + (0 if p2_instant else 1)
 
     # Faster combatant acts first. A fatal first hit prevents the defeated
     # combatant's pending move from being delivered.
@@ -2098,6 +2223,10 @@ async def _resolve_pvp_round(update, context, battle, p1, p2, p1_tag, p2_tag):
             p2_hp = 0 if p1_instant else max(0, p2_hp - p1_dmg)
     p1_ce = max(0, p1_ce - p1_ce_used)
     p2_ce = max(0, p2_ce - p2_ce_used)
+    if p1_hp < battle['player1_hp']:
+        p1_combo = 0
+    if p2_hp < battle['player2_hp']:
+        p2_combo = 0
 
     result_text = (
         f"━━━━━━━━━━━━━━━━━━━━━\n"
@@ -2141,13 +2270,33 @@ async def _resolve_pvp_round(update, context, battle, p1, p2, p1_tag, p2_tag):
                     else battle['player1_id'])
 
         xp_gain = max(50, int((p1['level'] + p2['level']) * 15))
-        yen_gain = _battle_yen(max(500, int((p1['level'] + p2['level']) * 50)))
+        winner_player = p1 if winner_id == battle['player1_id'] else p2 if winner_id == battle['player2_id'] else None
+        loser_player = p2 if winner_id == battle['player1_id'] else p1 if winner_id == battle['player2_id'] else None
+        difficulty_bonus = _difficulty_reward_multiplier(winner_player or {}, loser_player)
+        yen_gain = _battle_yen(int(max(500, int((p1['level'] + p2['level']) * 50)) * difficulty_bonus))
+        p1_perfect_total = int(battle.get('p1_perfects', 0) or 0) + int(p1_strategy[1])
+        p2_perfect_total = int(battle.get('p2_perfects', 0) or 0) + int(p2_strategy[1])
+        p1_black_total = int(battle.get('p1_black_flashes', 0) or 0) + int(p1_strategy[2])
+        p2_black_total = int(battle.get('p2_black_flashes', 0) or 0) + int(p2_strategy[2])
 
         if winner_id:
             db.add_yen(winner_id, yen_gain)
             db.add_xp(winner_id, xp_gain)
             expansion.record_battle_win(winner_id)
             db.add_loss(loser_id)
+            db.record_battle_statistics(
+                winner_id,
+                p1_combo if winner_id == battle['player1_id'] else p2_combo,
+                p1_perfect_total if winner_id == battle['player1_id'] else p2_perfect_total,
+                p1_black_total if winner_id == battle['player1_id'] else p2_black_total,
+                pvp_win=True,
+            )
+            db.record_battle_statistics(
+                loser_id,
+                p2_combo if winner_id == battle['player1_id'] else p1_combo,
+                p2_perfect_total if winner_id == battle['player1_id'] else p1_perfect_total,
+                p2_black_total if winner_id == battle['player1_id'] else p1_black_total,
+            )
             db.update_mission_progress(winner_id, 'pvp_wins')
 
             updated_winner = db.get_player(winner_id)
@@ -2165,6 +2314,12 @@ async def _resolve_pvp_round(update, context, battle, p1, p2, p1_tag, p2_tag):
                 f"━━━━━━━━━━━━━━━━━━━━━"
             )
         else:
+            db.record_battle_statistics(
+                battle['player1_id'], p1_combo, p1_perfect_total, p1_black_total
+            )
+            db.record_battle_statistics(
+                battle['player2_id'], p2_combo, p2_perfect_total, p2_black_total
+            )
             final_text = (
                 f"🤝 **DRAW!**\n\n"
                 f"Both sorcerers fell at the same time!\n"
@@ -2175,7 +2330,14 @@ async def _resolve_pvp_round(update, context, battle, p1, p2, p1_tag, p2_tag):
         return
 
     # Next round
-    next_battle = db.advance_pvp_round(battle_id, p1_hp, p2_hp, p1_ce, p2_ce)
+    next_battle = db.advance_pvp_round(
+        battle_id, p1_hp, p2_hp, p1_ce, p2_ce,
+        p1_combo=p1_combo, p2_combo=p2_combo,
+        p1_perfects=int(battle.get('p1_perfects', 0) or 0) + int(p1_strategy[1]),
+        p2_perfects=int(battle.get('p2_perfects', 0) or 0) + int(p2_strategy[1]),
+        p1_black_flashes=int(battle.get('p1_black_flashes', 0) or 0) + int(p1_strategy[2]),
+        p2_black_flashes=int(battle.get('p2_black_flashes', 0) or 0) + int(p2_strategy[2]),
+    )
     next_rnd = next_battle['round'] if next_battle else rnd + 1
     hud_p1 = dict(p1, hp=p1_hp, cursed_energy=p1_ce)
     hud_p2 = dict(p2, hp=p2_hp, cursed_energy=p2_ce)
