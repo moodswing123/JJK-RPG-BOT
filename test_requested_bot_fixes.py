@@ -43,6 +43,11 @@ assert "`/gear acquire <name>`" in BOT
 assert "`/craft [recipe]`" in BOT
 assert "`/enchant <gear> <element>`" in BOT
 assert "`/buy <item number or name>`" in BOT
+assert "def vow_status" in EXPANSION
+assert "def break_vow" in EXPANSION
+assert "VOW_RULES" in EXPANSION
+assert "self.db.update_vows(user_id, vows)" in EXPANSION
+assert "combat_effect" in EXPANSION and "Overtime" in EXPANSION
 assert "owner_clan_command" in BOT
 assert "(r'^\\.clan(?:\\s|$)', owner_clan_command)" in BOT
 assert 'def rename_clan' in DB

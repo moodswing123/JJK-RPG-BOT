@@ -774,15 +774,23 @@ async def black_flash_command(update: Update, context: ContextTypes.DEFAULT_TYPE
 
 async def vow_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     if not context.args:
-        await _expansion_reply(update, "Usage: `/vow create Last Stand permanent`")
+        ok, text = expansion.vow_status(update.effective_user.id)
+        await _expansion_reply(update, text + "\n\nUse `/vow create <name> [permanent]`, `/vow status`, or `/vow break <name>`." )
         return
     action = context.args[0].lower()
     if action == "create":
         permanent = "permanent" in [arg.lower() for arg in context.args]
         words = [arg for arg in context.args[1:] if arg.lower() != "permanent"]
         ok, text = expansion.create_vow(update.effective_user.id, " ".join(words), permanent)
+    elif action in {"status", "list"}:
+        ok, text = expansion.vow_status(update.effective_user.id)
+    elif action in {"break", "remove", "cancel"}:
+        if len(context.args) < 2:
+            ok, text = False, "Usage: `/vow break <name>`"
+        else:
+            ok, text = expansion.break_vow(update.effective_user.id, " ".join(context.args[1:]))
     else:
-        ok, text = True, "Vows: Last Stand, Binding Blade, Black Flash Oath, Iron Body. Use `/vow create <name> [permanent]`."
+        ok, text = False, "Usage: `/vow create <name> [permanent]`, `/vow status`, or `/vow break <name>`."
     await _expansion_reply(update, ("✅ " if ok else "❌ ") + text)
 
 
@@ -3877,7 +3885,10 @@ HELP_PAGES = [
         "`/maximum` — Check your Maximum Technique\n"
         "`/rct [heal|limb|revive]` — Reverse Cursed Technique\n"
         "`/blackflash [normal|perfect]` — Attempt a Black Flash\n"
-        "`/vow create <name> [permanent]` — Create a binding vow\n"
+        "`/vow create <name> [permanent]` — Declare an anime-inspired binding vow\n"
+        "`/vow status` — View active vows, effects, and attack counters\n"
+        "`/vow break <name>` — Break a non-permanent vow\n"
+        "Choices: `Overtime`, `Revealing One's Hand`, `Last Stand`, `Binding Blade`, `Black Flash Oath`, `Iron Body`\n"
         "`/origin sorcerer|curse` — Choose an origin\n"
         "`/restriction toji|maki` — Attempt Heavenly Restriction\n"
         "`/evolve` — Evolve as a cursed spirit\n"

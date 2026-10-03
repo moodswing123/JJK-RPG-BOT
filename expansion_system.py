@@ -16,6 +16,50 @@ GEAR_PRICES = {
     "heavenly body wraps": 600000,
 }
 
+VOW_RULES = {
+    "overtime": {
+        "name": "Overtime",
+        "aliases": ("overtime", "nanami", "after hours"),
+        "effect": "Deal 25% more damage and pay 5 CE per attack.",
+        "multiplier": 1.25,
+        "ce_cost": 5,
+    },
+    "revealing one's hand": {
+        "name": "Revealing One's Hand",
+        "aliases": ("revealing one's hand", "revealing hand", "reveal hand"),
+        "effect": "Announcing your technique increases its output by 15%.",
+        "multiplier": 1.15,
+    },
+    "last stand": {
+        "name": "Last Stand",
+        "aliases": ("last stand", "sacrifice"),
+        "effect": "When HP falls to 25% or lower, deal 50% more damage.",
+        "low_hp_multiplier": 1.50,
+    },
+    "binding blade": {
+        "name": "Binding Blade",
+        "aliases": ("binding blade", "blade vow"),
+        "effect": "Deal 30% more damage, but sacrifice 5% of current HP per attack.",
+        "multiplier": 1.30,
+        "hp_cost_ratio": 0.05,
+    },
+    "black flash oath": {
+        "name": "Black Flash Oath",
+        "aliases": ("black flash oath", "flash oath"),
+        "effect": "Every fifth attack receives an 80% surge; other attacks lose 10% output.",
+        "milestone": 5,
+        "milestone_multiplier": 1.80,
+        "normal_multiplier": 0.90,
+    },
+    "iron body": {
+        "name": "Iron Body",
+        "aliases": ("iron body", "body vow"),
+        "effect": "Gain a steady 10% attack increase, but sacrifice 2% of current HP per attack.",
+        "multiplier": 1.10,
+        "hp_cost_ratio": 0.02,
+    },
+}
+
 class ExpansionSystem:
     """
     ExpansionSystem — in-memory world/progression/gear/technique/clan/market/raid system.
@@ -85,6 +129,7 @@ class ExpansionSystem:
             "innate_technique": None,
             "technique_mastery": 0,
             "technique_mastery_exp": 0,
+            "vows": [],
             "domain": None,
             "awakening": None,
             "prestige": 0,
@@ -106,6 +151,9 @@ class ExpansionSystem:
                 if player:
                     p["clan"] = player.get("clan_key")
                     p["innate_technique"] = player.get("innate_technique")
+                    saved_vows = player.get("vows") or []
+                    if isinstance(saved_vows, list):
+                        p["vows"] = saved_vows
                     saved_materials = player.get("materials") or {}
                     if isinstance(saved_materials, dict):
                         p["materials"] = {str(k): int(v) for k, v in saved_materials.items() if int(v) > 0}
@@ -160,6 +208,7 @@ class ExpansionSystem:
             "title_count":        len(p.get("titles", [])),
             "achievement_count":  len(p.get("achievements", [])),
             "technique":          {},
+            "vows":               p.get("vows", []),
         }
 
     # ─── Techniques / awakening ──────────────────────────────────────────────
@@ -223,10 +272,63 @@ class ExpansionSystem:
             return True, "Perfect Black Flash! Massive damage bonus.", 1.5
         return False, "Black Flash failed.", 1.0
 
+    def _find_vow_rule(self, name):
+        normalized = " ".join(str(name or '').casefold().split())
+        for rule in VOW_RULES.values():
+            if normalized in {alias.casefold() for alias in rule["aliases"]}:
+                return rule
+        return None
+
     def create_vow(self, user_id, name, permanent=False):
         p = self._ensure(user_id)
-        p.setdefault("titles", []).append(name)
-        return True, f"Vow '{name}' created{' permanently' if permanent else ''}."
+        rule = self._find_vow_rule(name)
+        if not rule:
+            available = ", ".join(rule["name"] for rule in VOW_RULES.values())
+            return False, f"Unknown vow. Choose one of: {available}."
+        vows = p.setdefault("vows", [])
+        if any(str(v.get("key", "")).casefold() == rule["name"].casefold() for v in vows):
+            return False, f"You already have **{rule['name']}** active."
+        if len(vows) >= 3:
+            return False, "You can maintain at most three binding vows at once. Break one before creating another."
+        vow = {
+            "key": rule["name"], "permanent": bool(permanent), "uses": 0,
+            "created_at": int(time.time()),
+        }
+        vows.append(vow)
+        if self.db:
+            self.db.update_vows(user_id, vows)
+        permanence = "permanently" if permanent else "until you break it"
+        return True, f"Binding vow **{rule['name']}** declared {permanence}.\n⚖️ {rule['effect']}"
+
+    def vow_status(self, user_id):
+        p = self._ensure(user_id)
+        vows = p.get("vows", [])
+        if not vows:
+            return True, "No active binding vows. Create one with `/vow create Overtime`."
+        lines = ["⚖️ **Active Binding Vows**"]
+        for vow in vows:
+            rule = VOW_RULES.get(str(vow.get("key", "")).casefold())
+            if not rule:
+                continue
+            permanence = "Permanent" if vow.get("permanent") else "Breakable"
+            lines.append(f"• **{rule['name']}** ({permanence}, {int(vow.get('uses', 0))} attacks)\n  {rule['effect']}")
+        return True, "\n".join(lines)
+
+    def break_vow(self, user_id, name):
+        p = self._ensure(user_id)
+        vows = p.setdefault("vows", [])
+        target = self._find_vow_rule(name)
+        if not target:
+            return False, "Unknown vow. Use `/vow status` to see your active vows."
+        for index, vow in enumerate(vows):
+            if str(vow.get("key", "")).casefold() == target["name"].casefold():
+                if vow.get("permanent"):
+                    return False, f"**{target['name']}** is permanent and cannot be broken."
+                vows.pop(index)
+                if self.db:
+                    self.db.update_vows(user_id, vows)
+                return True, f"Binding vow **{target['name']}** broken. Its benefits are gone."
+        return False, f"You do not have **{target['name']}** active."
 
     def awaken_origin(self, user_id, origin):
         p = self._ensure(user_id)
@@ -1047,10 +1149,42 @@ class ExpansionSystem:
     # ─── Combat integration ──────────────────────────────────────────────────
 
     def combat_effect(self, user_id, move_name, damage):
-        """Small chance for technique synergy bonus."""
+        """Apply active binding-vow trade-offs and the normal synergy bonus."""
+        p = self._ensure(user_id)
+        player = self.db.get_player(user_id) if self.db else None
+        messages = []
+        adjusted = float(damage)
+        for vow in p.get("vows", []):
+            rule = VOW_RULES.get(str(vow.get("key", "")).casefold())
+            if not rule:
+                continue
+            uses = int(vow.get("uses", 0)) + 1
+            vow["uses"] = uses
+            if rule.get("multiplier"):
+                adjusted *= rule["multiplier"]
+            if rule.get("low_hp_multiplier") and player:
+                if int(player.get("hp", 0)) <= max(1, int(player.get("max_hp", 1) * 0.25)):
+                    adjusted *= rule["low_hp_multiplier"]
+                    messages.append("Last Stand activated")
+            if rule.get("hp_cost_ratio") and player:
+                hp_loss = max(1, int(player.get("hp", 1) * rule["hp_cost_ratio"]))
+                self.db.update_player_stat(user_id, "hp", max(1, int(player.get("hp", 1)) - hp_loss))
+                messages.append(f"Binding Blade sacrificed {hp_loss} HP")
+            if rule.get("ce_cost") and self.db:
+                self.db.update_cursed_energy(user_id, -int(rule["ce_cost"]))
+                messages.append(f"Overtime cost {int(rule['ce_cost'])} CE")
+            if rule.get("milestone"):
+                if uses % rule["milestone"] == 0:
+                    adjusted *= rule["milestone_multiplier"]
+                    messages.append("Black Flash Oath surge")
+                else:
+                    adjusted *= rule["normal_multiplier"]
+        if self.db:
+            self.db.update_vows(user_id, p.get("vows", []))
         if random.random() < 0.05:
-            return int(damage * 1.1), "Technique synergy! +10% damage"
-        return damage, ""
+            adjusted *= 1.1
+            messages.append("Technique synergy! +10% damage")
+        return max(1, int(adjusted)), " | ".join(messages)
 
     def award_battle_loot(self, user_id, grade):
         loot_table = {

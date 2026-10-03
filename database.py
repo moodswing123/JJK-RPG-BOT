@@ -100,6 +100,7 @@ class Database:
                     last_active_at TEXT,
                     clan_key    TEXT,
                     innate_technique TEXT,
+                    vows        TEXT DEFAULT '[]',
                     total_battles INTEGER DEFAULT 0,
                     pvp_wins INTEGER DEFAULT 0,
                     combo_milestones INTEGER DEFAULT 0,
@@ -116,6 +117,7 @@ class Database:
                 ('best_combo', 'INTEGER DEFAULT 0'),
                 ('perfect_moments', 'INTEGER DEFAULT 0'),
                 ('black_flash_moments', 'INTEGER DEFAULT 0'),
+                ('vows', "TEXT DEFAULT '[]'"),
             ):
                 conn.execute(f"ALTER TABLE players ADD COLUMN IF NOT EXISTS {column} {definition}")
             conn.execute("""
@@ -1003,7 +1005,7 @@ class Database:
         if row is None:
             return None
         p = dict(row)
-        for field in ('techniques', 'artifacts', 'inventory', 'gear'):
+        for field in ('techniques', 'artifacts', 'inventory', 'gear', 'vows'):
             try:
                 p[field] = json.loads(p[field]) if p[field] else []
             except Exception:
@@ -1442,6 +1444,15 @@ class Database:
                 "UPDATE players SET innate_technique=%s WHERE user_id=%s",
                 (technique_name, user_id),
             )
+
+    def update_vows(self, user_id: int, vows: list) -> bool:
+        """Persist a player's active binding vows."""
+        with self._conn() as conn:
+            cur = conn.execute(
+                "UPDATE players SET vows=%s WHERE user_id=%s",
+                (json.dumps(vows), user_id),
+            )
+            return bool(getattr(cur, 'rowcount', 1))
 
     def add_win(self, user_id: int, domain_name: Optional[str] = None,
                 domain_power: Optional[int] = None, domain_eligible: bool = False):
