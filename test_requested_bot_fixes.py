@@ -36,6 +36,13 @@ assert "innate_name = player.get('innate_technique')" in BOT
 assert "db.set_innate_technique(user_id, None)" in BOT
 assert "cached['innate_technique'] = None" in BOT
 assert "/technique awaken <name>" in BOT
+assert "`/clan rename <name>`" in BOT
+assert "`/clan transfer @member`" in BOT
+assert "`.clan delete <name>`" in BOT
+assert "`/gear acquire <name>`" in BOT
+assert "`/craft [recipe]`" in BOT
+assert "`/enchant <gear> <element>`" in BOT
+assert "`/buy <item number or name>`" in BOT
 assert "owner_clan_command" in BOT
 assert "(r'^\\.clan(?:\\s|$)', owner_clan_command)" in BOT
 assert 'def rename_clan' in DB
