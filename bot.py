@@ -1322,13 +1322,8 @@ async def weather_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 
 async def endgame_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
-    action = context.args[0].lower() if context.args else "status"
-    p = expansion.progress(update.effective_user.id)
-    floor = p.get("prestige", 0) + 1
-    if action == "advance":
-        # Use prestige level as a proxy for current floor when no DB query available
-        floor = p.get("prestige", 0) + 1
-    ok, text = expansion.endless(update.effective_user.id, action if action in ("dungeon", "tower", "survival") else "tower", floor)
+    action = context.args[0].lower() if context.args else "fight"
+    ok, text = expansion.endless(update.effective_user.id, action, 0)
     await _expansion_reply(update, ("✅ " if ok else "❌ ") + text)
 
 

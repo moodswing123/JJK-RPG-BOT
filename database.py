@@ -108,7 +108,8 @@ class Database:
                     combo_milestones INTEGER DEFAULT 0,
                     best_combo INTEGER DEFAULT 0,
                     perfect_moments INTEGER DEFAULT 0,
-                    black_flash_moments INTEGER DEFAULT 0
+                    black_flash_moments INTEGER DEFAULT 0,
+                    endgame_last_played TEXT
                 )
             """)
             for column, definition in (
@@ -119,6 +120,7 @@ class Database:
                 ('best_combo', 'INTEGER DEFAULT 0'),
                 ('perfect_moments', 'INTEGER DEFAULT 0'),
                 ('black_flash_moments', 'INTEGER DEFAULT 0'),
+                ('endgame_last_played', 'TEXT'),
                 ('vows', "TEXT DEFAULT '[]'"),
                 ('shikigami', "TEXT DEFAULT '[]'"),
                 ('cosmetics', "TEXT DEFAULT '[]'"),
@@ -1661,6 +1663,14 @@ class Database:
         with self._conn() as conn:
             conn.execute("UPDATE players SET materials=%s WHERE user_id=%s", (json.dumps(cleaned), user_id))
         return True
+
+    def set_endgame_last_played(self, user_id: int, played_at: str) -> bool:
+        with self._conn() as conn:
+            cur = conn.execute(
+                "UPDATE players SET endgame_last_played=%s WHERE user_id=%s",
+                (played_at, user_id),
+            )
+            return cur._c.rowcount == 1
 
     def equip_artifact(self, user_id: int, artifact_id: int) -> bool:
         with self._conn() as conn:

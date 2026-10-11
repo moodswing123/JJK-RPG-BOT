@@ -1,5 +1,6 @@
 import random
 import time
+from datetime import datetime, timedelta
 
 
 GEAR_PRICES = {
@@ -1189,27 +1190,31 @@ class ExpansionSystem:
         return True, f"⭐ Prestiged! You are now Prestige **{p['prestige']}**."
 
     def endless(self, user_id, action, floor):
-        p = self._ensure(user_id)
-        mode = str(action or "tower").lower()
+        mode = str(action or "status").lower()
+        player = self.db.get_player(user_id) if self.db else None
+        last = player.get("endgame_last_played") if player else None
+        ready = None
+        if last:
+            try:
+                ready = datetime.fromisoformat(str(last)) + timedelta(days=7)
+            except ValueError:
+                pass
         if mode == "status":
-            return True, f"🏯 Endless progress: floor **{int(p.get('endless_floor', 0))}** cleared."
-        if mode not in ("dungeon", "tower", "survival"):
-            return False, "Choose an endgame mode: `tower`, `dungeon`, or `survival`."
-        current = int(p.get("endless_floor", 0))
-        requested = max(current + 1, int(floor or current + 1))
-        if requested > current + 1:
-            return False, f"Clear floor {current + 1} before attempting floor {requested}."
-        p["endless_floor"] = requested
-        yen_reward = 10000 + requested * 2500
-        xp_reward = 500 + requested * 100
+            if ready and datetime.utcnow() < ready:
+                return True, f"🏯 Endgame already attempted. Try again in **{ready - datetime.utcnow()}**."
+            return True, "🏯 Face **100 powerful cursed spirits at once**. Use `/endgame fight` (once weekly)."
+        if mode != "fight":
+            return False, "Use `/endgame` to fight or `/endgame status` to view the cooldown."
+        if ready and datetime.utcnow() < ready:
+            return False, f"Endgame is on cooldown. Try again in **{ready - datetime.utcnow()}**."
         if self.db:
-            self.db.add_yen(user_id, yen_reward)
-            self.db.add_xp(user_id, xp_reward)
-        return True, (
-            f"🏯 **{mode.title()} floor {requested} cleared!**\n"
-            f"Rewards: ¥{yen_reward:,} and {xp_reward:,} XP.\n"
-            f"Next floor: {requested + 1}."
-        )
+            self.db.set_endgame_last_played(user_id, datetime.utcnow().isoformat())
+        if random.random() < 0.5:
+            if self.db:
+                self.db.add_yen(user_id, 600000)
+                self.db.add_xp(user_id, 10000)
+            return True, "🏯 **ENDGAME VICTORY!**\nYou defeated all **100 powerful cursed spirits at once**.\nReward: **¥600,000** and 10,000 XP.\nNext attempt available in 7 days."
+        return False, "🏯 **ENDGAME DEFEAT**\nThe 100 cursed spirits overwhelmed you.\nThe 50/50 challenge is complete; try again in 7 days."
 
     # ─── Achievements / cosmetics ────────────────────────────────────────────
 
