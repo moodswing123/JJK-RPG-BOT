@@ -54,21 +54,36 @@ async def send_rich_or_fallback(
     private_chat: bool = False,
     widget_html: str | None = None,
 ) -> str:
-    """Send a widget in private chats, otherwise a rich message, then plain text.
+    """Send an HTML card with embedded action buttons, then a PTB fallback.
 
     ``reply_markup`` may be a PTB keyboard or its already-serialized dictionary.
+    Callback and URL buttons are written as Rich Message ``tg-button`` rows,
+    rather than attached as a separate keyboard beneath the message.
     The returned value is one of ``"widget"``, ``"rich"`` or ``"fallback"``.
     """
     markup = reply_markup.to_dict() if hasattr(reply_markup, "to_dict") else reply_markup
+    try:
+        from rich_messages import inline_keyboard_to_rich_html
 
-    if private_chat and widget_html:
+        button_html = inline_keyboard_to_rich_html(reply_markup)
+    except Exception:
+        button_html = None
+    if button_html is None:
+        # Never send a visually incomplete card after dropping an essential
+        # action; use the classic PTB keyboard/text path instead.
+        await bot.send_message(chat_id=chat_id, text=fallback_text, reply_markup=reply_markup)
+        return "fallback"
+    rich_html = f"{rich_html}{button_html}"
+
+    # Interactive cards belong in Rich Messages: widgets require a separate
+    # widget_query lifecycle and, in production, work only in private chats.
+    # Static widgets remain available for standalone content without controls.
+    if private_chat and widget_html and markup is None:
         payload = {
             "chat_id": int(chat_id),
             "html": widget_html,
             "allow_queries": False,
         }
-        if markup is not None:
-            payload["reply_markup"] = markup
         result = await _try_bot_api(token, "sendWidget", payload)
         if result is not None:
             return "widget"
@@ -77,11 +92,13 @@ async def send_rich_or_fallback(
         "chat_id": int(chat_id),
         "rich_message": {"html": rich_html},
     }
-    if markup is not None:
-        payload["reply_markup"] = markup
     result = await _try_bot_api(token, "sendRichMessage", payload)
     if result is not None:
         return "rich"
 
-    await bot.send_message(chat_id=chat_id, text=fallback_text, reply_markup=reply_markup)
+    legacy_sender = getattr(bot, "send_legacy_message", None)
+    if legacy_sender:
+        await legacy_sender(chat_id=chat_id, text=fallback_text, reply_markup=reply_markup)
+    else:
+        await bot.send_message(chat_id=chat_id, text=fallback_text, reply_markup=reply_markup)
     return "fallback"

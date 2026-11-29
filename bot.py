@@ -19,6 +19,7 @@ import requests
 from datetime import datetime
 from typing import Optional
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup, InputMediaPhoto
+from rich_messages import RichMessageBot
 from telegram.ext import (
     Application, CommandHandler, MessageHandler,
     CallbackQueryHandler, ContextTypes, ApplicationHandlerStop, TypeHandler, filters
@@ -955,14 +956,15 @@ async def _gear_catalog_message(update, context, text, keyboard, image_url=None)
 
     if query:
         try:
-            if image_url:
+            existing_photo = bool(getattr(query.message, 'photo', None))
+            if image_url and existing_photo:
                 await query.edit_message_media(
                     media=InputMediaPhoto(
                         media=image_url, caption=_safe_telegram_caption(text), parse_mode='Markdown'
                     ),
                     reply_markup=keyboard,
                 )
-            elif getattr(query.message, 'photo', None):
+            elif existing_photo:
                 await query.edit_message_caption(
                     caption=_safe_telegram_caption(text), reply_markup=keyboard, parse_mode='Markdown'
                 )
@@ -973,7 +975,7 @@ async def _gear_catalog_message(update, context, text, keyboard, image_url=None)
             return
         except Exception as exc:
             logger.debug('Gear page media edit failed; trying downloaded image: %s', exc)
-            if image_url:
+            if image_url and getattr(query.message, 'photo', None):
                 try:
                     image_file = await asyncio.to_thread(_download_gear_image, image_url)
                     image_file.name = 'gear.jpg'
@@ -988,6 +990,17 @@ async def _gear_catalog_message(update, context, text, keyboard, image_url=None)
                     return
                 except Exception:
                     logger.warning('Gear page media replacement failed: %s', image_url, exc_info=True)
+            else:
+                try:
+                    await query.edit_message_text(text, reply_markup=keyboard, parse_mode='Markdown')
+                    context.user_data['gear_message_id'] = query.message.message_id
+                    context.user_data['gear_message_chat_id'] = query.message.chat_id
+                    return
+                except Exception:
+                    logger.warning('Gear Rich Message page edit failed; sending replacement.', exc_info=True)
+                    if query.message:
+                        await query.message.reply_text(text, reply_markup=keyboard, parse_mode='Markdown')
+                        return
     elif message_id and chat_id:
         try:
             if image_url:
@@ -1082,7 +1095,8 @@ async def gear_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
             f"🗡️ **Cursed Gear Catalog** (Page {page + 1}/{total_pages})\n\n"
             f"**#{page + 1} • {name}**\n{desc}\n💰 ¥{GEAR_PRICES.get(name.lower(), 0):,}\n\n"
             "Owned:\n" + ("\n".join(f"• {g['gear_name']} Lv.{g['level']} {'[equipped]' if g['equipped'] else ''}" for g in owned) or "None") +
-            "\n\nBuy with `/gear acquire <name>`; equip with `/gear equip <name>` or `/equip <inventory number>`.\n"
+            "\n\nBuy with `/gear acquire <name>`; equip owned gear with `/gear equip <name>`.\n"
+            "Use `/equip <item name or number>` for eligible inventory items.\n"
             "Use `/gear <page>` to browse."
         )
         keyboard = InlineKeyboardMarkup([nav])
@@ -1631,7 +1645,7 @@ async def profile_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 # CHARACTERS — PAGINATED
 # ═══════════════════════════════════════════════════════════════
 
-def _build_char_page(characters, page: int, player=None):
+def _build_char_page(characters, page: int, player=None, filter_mode: str = "all"):
     char = characters[page]
     total = len(characters)
     attacks = _non_domain_attacks(char)
@@ -1665,10 +1679,10 @@ def _build_char_page(characters, page: int, player=None):
 
     nav = []
     if page > 0:
-        nav.append(InlineKeyboardButton("◀️ Prev", callback_data=f"chars_page_{page - 1}"))
+        nav.append(InlineKeyboardButton("◀️ Prev", callback_data=f"chars_page_{page - 1}_{filter_mode}"))
     nav.append(InlineKeyboardButton(f"{page + 1}/{total}", callback_data="chars_noop"))
     if page < total - 1:
-        nav.append(InlineKeyboardButton("Next ▶️", callback_data=f"chars_page_{page + 1}"))
+        nav.append(InlineKeyboardButton("Next ▶️", callback_data=f"chars_page_{page + 1}_{filter_mode}"))
 
     button_label = "⚡ Equip " if owned else "🛒 Buy "
     select_btn = [InlineKeyboardButton(f"{button_label}{char['name']}", callback_data=f"select_char_{char['id']}")]
@@ -1682,8 +1696,10 @@ async def characters_command(update: Update, context: ContextTypes.DEFAULT_TYPE)
     if not player:
         player = db.get_or_create_player(user.id, user.username, user.first_name)
 
+    filter_mode = "owned" if context.args and context.args[0].lower() in ("owned", "inventory", "mine") else "all"
+    context.user_data['characters_filter_mode'] = filter_mode
     characters = db.get_all_characters()
-    if context.args and context.args[0].lower() in ("owned", "inventory", "mine"):
+    if filter_mode == "owned":
         characters = [c for c in characters if db.player_owns_character(user.id, c['id'])]
     if not characters:
         await update.effective_message.reply_text(
@@ -1694,7 +1710,7 @@ async def characters_command(update: Update, context: ContextTypes.DEFAULT_TYPE)
     page_arg = next((arg for arg in context.args if str(arg).isdigit()), None)
     page = int(page_arg) - 1 if page_arg else 0
     page = max(0, min(page, len(characters) - 1))
-    text, keyboard, char = _build_char_page(characters, page, player)
+    text, keyboard, char = _build_char_page(characters, page, player, filter_mode)
 
     try:
         img = _character_image_source(char, player or {}, shop=True)
@@ -1708,17 +1724,25 @@ async def characters_command(update: Update, context: ContextTypes.DEFAULT_TYPE)
 
 async def characters_page_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
-    await query.answer()
 
-    page = int(query.data.split('_')[2])
+    parts = query.data.split('_')
+    page = int(parts[2])
+    filter_mode = parts[3] if len(parts) > 3 else context.user_data.get('characters_filter_mode', 'all')
+    if filter_mode not in ('all', 'owned'):
+        filter_mode = 'all'
     user = query.from_user
     player = db.get_player(user.id)
     characters = db.get_all_characters()
+    if filter_mode == 'owned':
+        characters = [c for c in characters if db.player_owns_character(user.id, c['id'])]
 
     if page < 0 or page >= len(characters):
+        await query.answer("This roster page is no longer available.", show_alert=True)
         return
 
-    text, keyboard, char = _build_char_page(characters, page, player)
+    await query.answer()
+    context.user_data['characters_filter_mode'] = filter_mode
+    text, keyboard, char = _build_char_page(characters, page, player, filter_mode)
 
     try:
         img = _character_image_source(char, player or {}, shop=True)
@@ -2621,6 +2645,17 @@ async def ch_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.effective_message.reply_text("❌ Both players must /start the game first!")
         return
 
+    if _active_battle_for_user(update, context):
+        await update.effective_message.reply_text(
+            "❌ Finish your current battle before challenging someone. Use /flee to escape."
+        )
+        return
+    if db.get_active_pvp_battle(target['user_id'], chat.id):
+        await update.effective_message.reply_text(
+            "❌ That player is already in an active PvP battle."
+        )
+        return
+
     challenger_char = db.get_character(challenger['character_id']) if challenger['character_id'] else None
     opponent_char = db.get_character(opponent['character_id']) if opponent['character_id'] else None
 
@@ -2652,7 +2687,7 @@ async def ch_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     keyboard = InlineKeyboardMarkup([[
         InlineKeyboardButton("✅ Accept", callback_data=f"pvp_accept_{user.id}_{target['user_id']}"),
-        InlineKeyboardButton("❌ Decline", callback_data=f"pvp_decline_{user.id}"),
+        InlineKeyboardButton("❌ Decline", callback_data=f"pvp_decline_{user.id}_{target['user_id']}"),
     ]])
 
     try:
@@ -2724,6 +2759,9 @@ async def pvp_bot_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
     if context.user_data.get('pve_battle'):
         await update.effective_message.reply_text("❌ Finish your PvE battle first! Use /flee to escape.")
+        return
+    if update.effective_chat and db.get_active_pvp_battle(user.id, update.effective_chat.id):
+        await update.effective_message.reply_text("❌ Finish your active PvP battle first! Use /flee to escape.")
         return
 
     wave_count = _bot_wave_count(context.args[1:])
@@ -3048,7 +3086,7 @@ async def giveyen_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 # INVENTORY / BAG / TECHNIQUES
 # ═══════════════════════════════════════════════════════════════
 
-async def inventory_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
+async def inventory_command(update: Update, context: ContextTypes.DEFAULT_TYPE, edit_from_callback: bool = False):
     """Show inventory — paginated."""
     user = update.effective_user
     player = db.get_player(user.id)
@@ -3102,6 +3140,13 @@ async def inventory_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         nav.append(InlineKeyboardButton("Next ▶️", callback_data=f"inv_page_{page + 1}"))
 
     keyboard = InlineKeyboardMarkup([nav]) if nav else None
+    query = update.callback_query if edit_from_callback else None
+    if query:
+        try:
+            await query.edit_message_text(text, reply_markup=keyboard, parse_mode='Markdown')
+            return
+        except Exception as exc:
+            logger.info("Inventory card edit failed; sending replacement (%s)", type(exc).__name__)
     await update.effective_message.reply_text(text, reply_markup=keyboard, parse_mode='Markdown')
 
 
@@ -5266,7 +5311,7 @@ async def debug_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 # CALLBACK HANDLERS
 # ═══════════════════════════════════════════════════════════════
 
-async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+async def _dispatch_button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
     data = query.data
 
@@ -5306,9 +5351,11 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         opponent_id = int(parts[3]) if len(parts) > 3 else query.from_user.id
         await handle_pvp_accept(update, context, challenger_id, opponent_id)
     elif data.startswith('pvp_decline_'):
-        await handle_pvp_decline(update, context)
+        parts = data.split('_')
+        challenger_id = int(parts[2]) if len(parts) > 2 else 0
+        opponent_id = int(parts[3]) if len(parts) > 3 else 0
+        await handle_pvp_decline(update, context, challenger_id, opponent_id)
     elif data.startswith('help_page_'):
-        await query.answer()
         page = int(data.split('_')[2])
         page = max(0, min(page, len(HELP_PAGES) - 1))
         nav = []
@@ -5318,10 +5365,15 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if page < len(HELP_PAGES) - 1:
             nav.append(InlineKeyboardButton("Next ▶️", callback_data=f"help_page_{page + 1}"))
         keyboard = InlineKeyboardMarkup([nav]) if nav else None
+        await query.answer()
         try:
             await query.edit_message_text(HELP_PAGES[page], reply_markup=keyboard, parse_mode='Markdown')
-        except Exception:
-            pass
+        except Exception as exc:
+            logger.warning("Help page edit failed (%s); sending a replacement card", type(exc).__name__)
+            if query.message:
+                await query.message.reply_text(
+                    HELP_PAGES[page], reply_markup=keyboard, parse_mode='Markdown'
+                )
     elif data.startswith('shop_page_'):
         await query.answer()
         page = int(data.split('_')[2])
@@ -5331,7 +5383,7 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await query.answer()
         page = int(data.split('_')[2])
         context.args = [str(page + 1)]
-        await inventory_command(update, context)
+        await inventory_command(update, context, edit_from_callback=True)
     elif data.startswith('gear_page_'):
         await query.answer()
         page = int(data.split('_')[2])
@@ -5339,6 +5391,21 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await gear_command(update, context)
     else:
         await query.answer()
+
+
+async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Dispatch callbacks and clear Telegram's pending button spinner on errors."""
+    query = getattr(update, 'callback_query', None)
+    try:
+        await _dispatch_button_callback(update, context)
+    except Exception as exc:
+        logger.exception("Callback action failed (%s)", type(exc).__name__)
+        if query:
+            try:
+                await query.answer("That action could not be completed. Please try again.", show_alert=True)
+            except Exception:
+                # A sub-handler may already have answered before its failure.
+                pass
 
 
 async def select_character(update: Update, context: ContextTypes.DEFAULT_TYPE, char_id: int):
@@ -5362,6 +5429,13 @@ async def select_character(update: Update, context: ContextTypes.DEFAULT_TYPE, c
         else:
             await query.answer("❌ Character purchase failed.", show_alert=True)
         return
+    try:
+        db.recalc_player(user.id)
+        reapply_artifacts = getattr(db, '_reapply_artifact_bonuses', None)
+        if reapply_artifacts:
+            reapply_artifacts(user.id)
+    except Exception as exc:
+        logger.warning("Character selected but stat synchronization failed (%s)", type(exc).__name__)
     await query.answer("Equipped" if result.get("owned") else "Purchased permanently")
 
     attacks = _non_domain_attacks(character)
@@ -5433,6 +5507,14 @@ async def handle_pvp_accept(update: Update, context: ContextTypes.DEFAULT_TYPE,
 
     if user.id != opponent_id:
         await query.answer("❌ This challenge isn't for you!", show_alert=True)
+        return
+
+    if context.user_data.get('pve_battle') or context.user_data.get('bot_battle'):
+        await query.answer("Finish your current battle before accepting PvP.", show_alert=True)
+        return
+    if (not chat or db.get_active_pvp_battle(challenger_id, chat.id)
+            or db.get_active_pvp_battle(opponent_id, chat.id)):
+        await query.answer("One of the players is already in an active PvP battle.", show_alert=True)
         return
 
     challenger = db.get_player(challenger_id)
@@ -5507,8 +5589,15 @@ async def handle_pvp_accept(update: Update, context: ContextTypes.DEFAULT_TYPE,
             await query.edit_message_text(battle_text, parse_mode='Markdown')
 
 
-async def handle_pvp_decline(update: Update, context: ContextTypes.DEFAULT_TYPE):
+async def handle_pvp_decline(update: Update, context: ContextTypes.DEFAULT_TYPE,
+                             challenger_id: int, opponent_id: int):
     query = update.callback_query
+    if opponent_id <= 0 or challenger_id <= 0 or challenger_id == opponent_id:
+        await query.answer("This challenge button is no longer valid.", show_alert=True)
+        return
+    if query.from_user.id != opponent_id:
+        await query.answer("❌ This challenge isn't for you!", show_alert=True)
+        return
     await query.answer()
     await query.edit_message_text(
         "❌ **Challenge Declined**\n\nThe opponent chose not to fight...",
@@ -5529,7 +5618,10 @@ async def error_handler(update: Update, context: ContextTypes.DEFAULT_TYPE):
 # ═══════════════════════════════════════════════════════════════
 
 def main():
-    application = Application.builder().token(BOT_TOKEN).build()
+    # Bot API Rich Messages render bot text and their callback controls together
+    # inside each message bubble. RichMessageBot transparently falls back to
+    # PTB's existing text/keyboard methods when Telegram or a client lacks support.
+    application = Application.builder().bot(RichMessageBot(BOT_TOKEN)).build()
 
     # ── General commands ──────────────────────────────────────
     application.add_handler(build_web_conversation(db))

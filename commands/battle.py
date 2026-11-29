@@ -61,6 +61,11 @@ def build_battle_commands(db, game, format_yen, image_gen=None):
         if context.user_data.get("bot_battle"):
             await update.effective_message.reply_text("❌ You're already in a bot battle! Use /flee to escape.")
             return
+        if update.effective_chat and db.get_active_pvp_battle(user.id, update.effective_chat.id):
+            await update.effective_message.reply_text(
+                "❌ Finish your active PvP battle first. Use /flee to escape."
+            )
+            return
 
         # Pass the complete current player record so enemy power follows the
         # equipped character and recalculated stats, not only an old level.

@@ -1,0 +1,381 @@
+"""Bot-wide Telegram Rich Message card rendering with a legacy PTB fallback.
+
+Rich Message callback buttons use Telegram's normal CallbackQuery updates, so
+existing callback routing remains the source of truth. If Telegram rejects the
+new API method or a keyboard contains an unsupported button type, PTB's standard
+send/edit method is used with its ordinary inline keyboard.
+"""
+
+from __future__ import annotations
+
+import html
+import inspect
+import logging
+import re
+from html.parser import HTMLParser
+from typing import Any
+
+from telegram import Bot, Message
+
+from telegram_api import _try_bot_api
+
+logger = logging.getLogger(__name__)
+
+_ALLOWED_TAGS = {
+    "p", "br", "b", "strong", "i", "em", "u", "ins", "s", "strike",
+    "del", "code", "pre", "blockquote", "h1", "h2", "h3", "h4", "h5",
+    "h6", "ul", "ol", "li", "table", "tr", "th", "td", "caption",
+    "hr", "tg-spoiler", "details", "summary", "sub", "sup", "a",
+}
+_VOID_TAGS = {"br", "hr"}
+_SKIP_TAGS = {"script", "style", "iframe", "object", "svg", "math"}
+
+
+class _TelegramRichSanitizer(HTMLParser):
+    """Keep only Rich-HTML-compatible tags and safe link attributes."""
+
+    allowed_tags = _ALLOWED_TAGS
+
+    def __init__(self):
+        super().__init__(convert_charrefs=False)
+        self.parts: list[str] = []
+        self.skip_depth = 0
+        self.open_tags: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs):
+        tag = tag.lower()
+        if self.skip_depth:
+            if tag in _SKIP_TAGS:
+                self.skip_depth += 1
+            return
+        if tag in _SKIP_TAGS:
+            self.skip_depth = 1
+            return
+        if tag not in _ALLOWED_TAGS:
+            return
+        safe_attrs = ""
+        if tag == "a":
+            href = next((value for name, value in attrs if name.lower() == "href"), None)
+            if href and _safe_link(href):
+                safe_attrs = f' href="{html.escape(href, quote=True)}"'
+        if tag == "td" or tag == "th":
+            colspan = next((v for k, v in attrs if k.lower() == "colspan"), None)
+            rowspan = next((v for k, v in attrs if k.lower() == "rowspan"), None)
+            for name, value in (("colspan", colspan), ("rowspan", rowspan)):
+                if value and str(value).isdigit() and int(value) <= 64:
+                    safe_attrs += f' {name}="{int(value)}"'
+        if tag in _VOID_TAGS:
+            self.parts.append(f"<{tag}{safe_attrs}/>")
+        else:
+            self.parts.append(f"<{tag}{safe_attrs}>")
+            self.open_tags.append(tag)
+
+    def handle_endtag(self, tag: str):
+        tag = tag.lower()
+        if self.skip_depth:
+            if tag in _SKIP_TAGS:
+                self.skip_depth = max(0, self.skip_depth - 1)
+            return
+        if tag not in self.allowed_tags or tag in _VOID_TAGS or tag not in self.open_tags:
+            return
+        # Close nested tags in a valid order when malformed or untrusted HTML
+        # contains mismatched closing tags.
+        while self.open_tags:
+            opened = self.open_tags.pop()
+            self.parts.append(f"</{opened}>")
+            if opened == tag:
+                break
+
+    def handle_data(self, data: str):
+        if not self.skip_depth:
+            self.parts.append(html.escape(data, quote=False))
+
+    def handle_entityref(self, name: str):
+        if not self.skip_depth:
+            self.parts.append(f"&{name};")
+
+    def handle_charref(self, name: str):
+        if not self.skip_depth:
+            self.parts.append(f"&#{name};")
+
+    def handle_comment(self, data: str):
+        return
+
+    def finish(self) -> str:
+        while self.open_tags:
+            self.parts.append(f"</{self.open_tags.pop()}>")
+        return "".join(self.parts)
+
+
+def _safe_link(value: str) -> bool:
+    lowered = value.strip().lower()
+    return lowered.startswith(("https://", "http://", "tg://", "mailto:", "tel:"))
+
+
+def _markdown_html(text: str, parse_mode: Any = None) -> str:
+    """Translate Telegram Markdown to the subset accepted by Rich Messages."""
+    source = str(text or "")
+    mode = getattr(parse_mode, "value", parse_mode)
+    if not mode:
+        return _sanitize(_plain_html_with_metric_tables(source))
+    if mode and "markdown" not in str(mode).lower():
+        # HTML and entity modes are not reinterpreted as Markdown. HTML still
+        # passes through the sanitizer below; entity formatting is retained in
+        # the plain text body if it cannot be represented safely here.
+        if "html" in str(mode).lower():
+            return _sanitize(source)
+        source = re.sub(r"[*_`~]", "", source)
+    source = _pipe_metrics_to_tables(source)
+    try:
+        import markdown
+
+        generated = markdown.markdown(
+            source,
+            extensions=["tables", "nl2br", "sane_lists"],
+            output_format="html",
+        )
+    except ImportError:
+        generated = "<p>" + html.escape(source, quote=False).replace("\n", "<br/>") + "</p>"
+    return _sanitize(generated)
+
+
+def _pipe_metrics_to_tables(source: str) -> str:
+    """Turn common compact ``HP: … | CE: …`` rows into mobile-safe tables."""
+    lines = []
+    for line in source.splitlines():
+        cells = [part.strip() for part in line.split("|")]
+        if 2 <= len(cells) <= 5 and all(":" in cell for cell in cells):
+            labels, values = [], []
+            for cell in cells:
+                label, value = cell.split(":", 1)
+                labels.append(label.strip())
+                values.append(value.strip())
+            lines.extend([
+                "| " + " | ".join(labels) + " |",
+                "| " + " | ".join("---" for _ in labels) + " |",
+                "| " + " | ".join(values) + " |",
+            ])
+        else:
+            lines.append(line)
+    return "\n".join(lines)
+
+
+def _plain_html_with_metric_tables(source: str) -> str:
+    """Keep plain text literal while promoting compact metric rows to tables."""
+    parts = []
+    for line in str(source or "").splitlines():
+        cells = [part.strip() for part in line.split("|")]
+        if 2 <= len(cells) <= 5 and all(":" in cell for cell in cells):
+            labels, values = [], []
+            for cell in cells:
+                label, value = cell.split(":", 1)
+                labels.append(html.escape(label.strip(), quote=False))
+                values.append(html.escape(value.strip(), quote=False))
+            parts.append(
+                "<table><tr>" + "".join(f"<th>{value}</th>" for value in labels) +
+                "</tr><tr>" + "".join(f"<td>{value}</td>" for value in values) + "</tr></table>"
+            )
+        elif line.strip():
+            parts.append("<p>" + html.escape(line, quote=False) + "</p>")
+        else:
+            parts.append("<br/>")
+    return "".join(parts)
+
+
+def _sanitize(source: str) -> str:
+    parser = _TelegramRichSanitizer()
+    parser.feed(source)
+    parser.close()
+    return parser.finish()
+
+
+def _plain_title(text: str) -> tuple[str, str]:
+    lines = str(text or "").strip().splitlines()
+    if not lines:
+        return "Jujutsu High", ""
+    title = re.sub(r"[*_`#]", "", lines[0]).strip()
+    if len(title) > 120:
+        return "Jujutsu High", str(text)
+    return title or "Jujutsu High", "\n".join(lines[1:]).strip()
+
+
+def _markup_dict(reply_markup) -> dict | None:
+    if reply_markup is None:
+        return None
+    if hasattr(reply_markup, "to_dict"):
+        return reply_markup.to_dict()
+    return reply_markup if isinstance(reply_markup, dict) else None
+
+
+def inline_keyboard_to_rich_html(reply_markup) -> str | None:
+    """Return Rich-HTML button rows, or None if the keyboard can't be mapped."""
+    markup = _markup_dict(reply_markup)
+    if not markup:
+        return "" if reply_markup is None else None
+    rows = markup.get("inline_keyboard")
+    if not isinstance(rows, list):
+        return None
+    result = []
+    for row in rows:
+        buttons = []
+        for button in row:
+            if not isinstance(button, dict) or not isinstance(button.get("text"), str):
+                return None
+            label = html.escape(button["text"], quote=False)
+            style = button.get("style")
+            if style not in {"danger", "success", "primary", "link"}:
+                lowered = button["text"].lower()
+                if any(word in lowered for word in ("clear", "disable", "decline", "flee", "cancel")):
+                    style = "danger"
+                elif any(word in lowered for word in ("accept", "confirm", "verify", "begin", "enable")):
+                    style = "success"
+                else:
+                    style = "primary"
+            if "callback_data" in button:
+                data = str(button["callback_data"])
+                if not 1 <= len(data.encode("utf-8")) <= 64:
+                    return None
+                buttons.append(
+                    f'<tg-button type="callback_data" style="{style}" '
+                    f'data="{html.escape(data, quote=True)}">{label}</tg-button>'
+                )
+            elif "url" in button:
+                url = str(button["url"])
+                if not _safe_link(url):
+                    return None
+                buttons.append(
+                    f'<tg-button type="url" style="{style}" '
+                    f'url="{html.escape(url, quote=True)}">{label}</tg-button>'
+                )
+            elif "web_app" in button and isinstance(button["web_app"], dict):
+                url = str(button["web_app"].get("url", ""))
+                if not url.startswith("https://"):
+                    return None
+                buttons.append(
+                    f'<tg-button type="web_app" url="{html.escape(url, quote=True)}">{label}</tg-button>'
+                )
+            elif "copy_text" in button and isinstance(button["copy_text"], dict):
+                copied = str(button["copy_text"].get("text", ""))
+                buttons.append(
+                    f'<tg-button type="copy_text" text="{html.escape(copied, quote=True)}">{label}</tg-button>'
+                )
+            else:
+                # Do not silently omit an action. Send the old keyboard through
+                # the PTB fallback if this button type is not supported here.
+                return None
+        if buttons:
+            result.append("<tg-button-row>" + "".join(buttons) + "</tg-button-row>")
+    return "".join(result)
+
+
+def render_rich_card(text: str, parse_mode: Any = None, reply_markup=None) -> str | None:
+    """Create a branded Rich Message card, or None if controls can't be embedded."""
+    buttons = inline_keyboard_to_rich_html(reply_markup)
+    if buttons is None:
+        return None
+    title, body = _plain_title(text)
+    body_html = _markdown_html(body, parse_mode) if body else ""
+    title_html = html.escape(title, quote=False)
+    return (
+        "<blockquote><b>JUJUTSU HIGH</b> · <i>RPG</i></blockquote>"
+        f"<h3>{title_html}</h3>"
+        f"{body_html}"
+        f"{buttons}"
+    )
+
+
+def _value(value):
+    if hasattr(value, "value"):
+        return value.value
+    getter = getattr(value, "get_value", None)
+    if callable(getter):
+        try:
+            return getter()
+        except TypeError:
+            return value
+    return value
+
+
+def _to_dict(value):
+    if value is None:
+        return None
+    if hasattr(value, "to_dict"):
+        return value.to_dict()
+    return value
+
+
+def _set_if_present(payload: dict, key: str, value):
+    value = _value(value)
+    if value is not None:
+        payload[key] = _to_dict(value)
+
+
+class RichMessageBot(Bot):
+    """PTB Bot that sends and edits Telegram Rich Messages when available."""
+
+    async def send_legacy_message(self, *args, **kwargs):
+        """Bypass the Rich Message attempt and use PTB's stable Bot API call."""
+        return await super().send_message(*args, **kwargs)
+
+    async def send_message(self, chat_id, text, *args, **kwargs):
+        try:
+            bound = inspect.signature(Bot.send_message).bind(self, chat_id, text, *args, **kwargs)
+            bound.apply_defaults()
+            params = bound.arguments
+            markup = params.get("reply_markup")
+            rich_html = render_rich_card(text, params.get("parse_mode"), markup)
+            if rich_html is not None:
+                payload = {"chat_id": chat_id, "rich_message": {"html": rich_html}}
+                for key in (
+                    "message_thread_id", "business_connection_id", "message_effect_id",
+                    "disable_notification", "protect_content", "allow_paid_broadcast",
+                ):
+                    _set_if_present(payload, key, params.get(key))
+                reply_parameters = _to_dict(params.get("reply_parameters"))
+                reply_to = _value(params.get("reply_to_message_id"))
+                if reply_parameters:
+                    payload["reply_parameters"] = reply_parameters
+                elif reply_to is not None:
+                    payload["reply_parameters"] = {"message_id": reply_to}
+                    without = _value(params.get("allow_sending_without_reply"))
+                    if without is not None:
+                        payload["reply_parameters"]["allow_sending_without_reply"] = bool(without)
+                api_kwargs = params.get("api_kwargs") or {}
+                payload.update(api_kwargs)
+                result = await _try_bot_api(self.token, "sendRichMessage", payload)
+                if result is not None:
+                    return Message.de_json(result, self)
+        except Exception as exc:
+            logger.warning("Rich Message send preparation failed (%s); using PTB", type(exc).__name__)
+        return await super().send_message(chat_id, text, *args, **kwargs)
+
+    async def edit_message_text(self, text, *args, **kwargs):
+        try:
+            bound = inspect.signature(Bot.edit_message_text).bind(self, text, *args, **kwargs)
+            bound.apply_defaults()
+            params = bound.arguments
+            markup = params.get("reply_markup")
+            rich_html = render_rich_card(text, params.get("parse_mode"), markup)
+            if rich_html is not None:
+                payload = {
+                    "rich_message": {"html": rich_html},
+                    "chat_id": params.get("chat_id"),
+                    "message_id": params.get("message_id"),
+                    "inline_message_id": params.get("inline_message_id"),
+                }
+                _set_if_present(payload, "business_connection_id", params.get("business_connection_id"))
+                # Telegram requires either a chat/message pair or inline id.
+                if payload.get("chat_id") is None:
+                    payload.pop("chat_id", None)
+                if payload.get("message_id") is None:
+                    payload.pop("message_id", None)
+                if payload.get("inline_message_id") is None:
+                    payload.pop("inline_message_id", None)
+                api_kwargs = params.get("api_kwargs") or {}
+                payload.update(api_kwargs)
+                result = await _try_bot_api(self.token, "editMessageText", payload)
+                if result is not None:
+                    return Message.de_json(result, self) if isinstance(result, dict) else result
+        except Exception as exc:
+            logger.warning("Rich Message edit preparation failed (%s); using PTB", type(exc).__name__)
+        return await super().edit_message_text(text, *args, **kwargs)
