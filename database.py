@@ -172,6 +172,23 @@ class Database:
                 )
             """)
             conn.execute("""
+                CREATE TABLE IF NOT EXISTS force_join_slots (
+                    slot SMALLINT PRIMARY KEY CHECK (slot BETWEEN 1 AND 4),
+                    chat_id BIGINT,
+                    username TEXT,
+                    display_name TEXT,
+                    invite_url TEXT,
+                    enabled BOOLEAN NOT NULL DEFAULT FALSE,
+                    configured_at TIMESTAMPTZ,
+                    updated_at TIMESTAMPTZ NOT NULL DEFAULT NOW()
+                )
+            """)
+            conn.execute("""
+                INSERT INTO force_join_slots (slot)
+                SELECT generate_series(1, 4)
+                ON CONFLICT (slot) DO NOTHING
+            """)
+            conn.execute("""
                 CREATE TABLE IF NOT EXISTS characters (
                     id          INTEGER PRIMARY KEY,
                     name        TEXT,
@@ -2564,3 +2581,76 @@ class Database:
                 (cutoff,)
             ).fetchone()
             return row['cnt'] if row else 0
+
+    def get_force_join_slots(self, enabled_only: bool = False) -> List[Dict]:
+        """Return all four force-join slots, including unconfigured slots."""
+        with self._conn() as conn:
+            if enabled_only:
+                return conn.execute(
+                    "SELECT * FROM force_join_slots WHERE enabled=TRUE AND chat_id IS NOT NULL ORDER BY slot"
+                ).fetchall()
+            return conn.execute(
+                "SELECT * FROM force_join_slots ORDER BY slot"
+            ).fetchall()
+
+    def save_force_join_slot(self, slot: int, chat_id: int, username: str,
+                             display_name: str, invite_url: str,
+                             enabled: bool = False) -> bool:
+        """Save a validated channel/group into one of the four fixed slots."""
+        slot = int(slot)
+        if not 1 <= slot <= 4:
+            raise ValueError("Force-join slot must be between 1 and 4.")
+        with self._conn() as conn:
+            row = conn.execute(
+                """UPDATE force_join_slots
+                   SET chat_id=%s, username=%s, display_name=%s, invite_url=%s,
+                       enabled=%s, configured_at=COALESCE(configured_at, NOW()),
+                       updated_at=NOW()
+                   WHERE slot=%s
+                   RETURNING slot""",
+                (int(chat_id), username or None, display_name or None,
+                 invite_url or None, bool(enabled), slot)
+            ).fetchone()
+            return bool(row)
+
+    def set_force_join_slot_enabled(self, slot: int, enabled: bool) -> bool:
+        """Enable or disable one configured slot; unconfigured slots stay disabled."""
+        slot = int(slot)
+        if not 1 <= slot <= 4:
+            raise ValueError("Force-join slot must be between 1 and 4.")
+        with self._conn() as conn:
+            row = conn.execute(
+                """UPDATE force_join_slots
+                   SET enabled=%s, updated_at=NOW()
+                   WHERE slot=%s AND chat_id IS NOT NULL
+                   RETURNING slot""",
+                (bool(enabled), slot)
+            ).fetchone()
+            return bool(row)
+
+    def set_all_force_join_slots_enabled(self, enabled: bool) -> int:
+        """Enable/disable configured slots and return the number updated."""
+        with self._conn() as conn:
+            rows = conn.execute(
+                """UPDATE force_join_slots SET enabled=%s, updated_at=NOW()
+                   WHERE chat_id IS NOT NULL
+                   RETURNING slot""",
+                (bool(enabled),)
+            ).fetchall()
+            return len(rows)
+
+    def clear_force_join_slot(self, slot: int) -> bool:
+        """Clear one slot without affecting the other slot configurations."""
+        slot = int(slot)
+        if not 1 <= slot <= 4:
+            raise ValueError("Force-join slot must be between 1 and 4.")
+        with self._conn() as conn:
+            row = conn.execute(
+                """UPDATE force_join_slots
+                   SET chat_id=NULL, username=NULL, display_name=NULL, invite_url=NULL,
+                       enabled=FALSE, configured_at=NULL, updated_at=NOW()
+                   WHERE slot=%s
+                   RETURNING slot""",
+                (slot,)
+            ).fetchone()
+            return bool(row)

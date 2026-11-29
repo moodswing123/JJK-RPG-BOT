@@ -11,6 +11,7 @@ import json
 import os
 import re
 import io
+import secrets
 import signal
 import sys
 import time
@@ -20,7 +21,7 @@ from typing import Optional
 from telegram import Update, InlineKeyboardButton, InlineKeyboardMarkup, InputMediaPhoto
 from telegram.ext import (
     Application, CommandHandler, MessageHandler,
-    CallbackQueryHandler, ContextTypes, ApplicationHandlerStop, filters
+    CallbackQueryHandler, ContextTypes, ApplicationHandlerStop, TypeHandler, filters
 )
 from config import (BOT_TOKEN, OWNER_ID, ADMIN_IDS, MAX_LEVEL,
                     BOT_ATTACK_MULTIPLIER, BOT_DEFENSE_MULTIPLIER,
@@ -39,6 +40,12 @@ from expansion_system import ExpansionSystem, GEAR_PRICES
 from web_auth import build_web_conversation, build_web_reset_handler
 from commands.wallet import build_wallet_command
 from commands.battle import build_battle_commands
+from commands.clan_donation import parse_clan_donation_args
+from telegram_api import send_rich_or_fallback
+from force_join import (
+    FORCE_JOIN_CACHE_TTL_SECONDS, is_chat_member, parse_force_join_input,
+    public_join_url, validate_slot_number,
+)
 
 logging.basicConfig(
     format='%(asctime)s - %(name)s - %(levelname)s - %(message)s',
@@ -183,11 +190,121 @@ def _active_battle_for_user(update: Update, context: ContextTypes.DEFAULT_TYPE):
     return None
 
 
+async def _force_join_member_status(context, user_id: int, slot: dict, refresh: bool = False):
+    """Return True/False for membership, or None when Telegram cannot verify."""
+    cache = context.application.bot_data.setdefault('force_join_cache', {})
+    key = (int(user_id), int(slot['slot']))
+    now = time.monotonic()
+    for expired_key, cached_value in list(cache.items()):
+        if cached_value[0] <= now:
+            cache.pop(expired_key, None)
+    cached = cache.get(key)
+    if not refresh and cached and cached[0] > now:
+        return cached[1]
+    try:
+        member = await context.bot.get_chat_member(int(slot['chat_id']), int(user_id))
+        joined = is_chat_member(
+            getattr(member, 'status', None),
+            bool(getattr(member, 'is_member', False)),
+        )
+        cache[key] = (now + FORCE_JOIN_CACHE_TTL_SECONDS, joined)
+        return joined
+    except Exception as exc:
+        logger.warning(
+            "Force-join membership check failed for slot %s (%s)",
+            slot.get('slot'), type(exc).__name__,
+        )
+        return None
+
+
+async def _force_join_results(context, user_id: int, slots, refresh: bool = False):
+    missing, errors = [], []
+    for slot in slots:
+        result = await _force_join_member_status(context, user_id, slot, refresh=refresh)
+        if result is False:
+            missing.append(slot)
+        elif result is None:
+            errors.append(slot)
+    return missing, errors
+
+
+def _force_join_markup(slots):
+    rows = []
+    for slot in slots:
+        label = str(slot.get('display_name') or slot.get('username') or f"Community {slot['slot']}")
+        rows.append([InlineKeyboardButton(f"Join {label[:42]}", url=slot['invite_url'])])
+    rows.append([InlineKeyboardButton("🔄 Verify Membership", callback_data='fj:verify')])
+    return InlineKeyboardMarkup(rows)
+
+
+async def _show_force_join_prompt(update: Update, context: ContextTypes.DEFAULT_TYPE,
+                                  slots, errors=None, alert: str = ""):
+    errors = errors or []
+    if errors:
+        text = (
+            "JUJUTSU HIGH — ACCESS CHECK UNAVAILABLE\n\n"
+            "Telegram could not verify membership in every required community. "
+            "Please check the join links and retry shortly. Access remains restricted until verification succeeds."
+        )
+    else:
+        text = (
+            "JUJUTSU HIGH — ACCESS RESTRICTED\n\n"
+            "Join each configured community below, then tap Verify Membership to continue."
+        )
+    markup = _force_join_markup(slots)
+    query = update.callback_query
+    if query:
+        try:
+            await query.answer(alert or "Please complete community verification.", show_alert=bool(alert))
+        except Exception:
+            pass
+        try:
+            await query.edit_message_text(text, reply_markup=markup)
+            return
+        except Exception:
+            if query.message:
+                try:
+                    await query.message.reply_text(text, reply_markup=markup)
+                    return
+                except Exception:
+                    logger.debug("Could not replace blocked callback message", exc_info=True)
+    message = update.effective_message
+    if message:
+        await message.reply_text(text, reply_markup=markup)
+
+
 async def banned_user_guard(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Enforce bans and force-join rules before any command or callback runs."""
     user = update.effective_user
-    if user and not is_owner(user.id) and not is_admin(user.id) and db.is_banned(user.id):
-        if update.effective_message:
+    if not user:
+        return
+    if not is_owner(user.id) and not is_admin(user.id) and db.is_banned(user.id):
+        if update.callback_query:
+            try:
+                await update.callback_query.answer("You are banned from using this bot.", show_alert=True)
+            except Exception:
+                pass
+        elif update.effective_message:
             await update.effective_message.reply_text("⛔ You are banned from using this bot.")
+        raise ApplicationHandlerStop
+
+    if is_owner(user.id) or is_admin(user.id):
+        return
+    if update.callback_query and update.callback_query.data == 'fj:verify':
+        return
+
+    try:
+        slots = db.get_force_join_slots(enabled_only=True)
+    except Exception as exc:
+        logger.error("Could not load force-join configuration (%s)", type(exc).__name__)
+        await _show_force_join_prompt(update, context, [], errors=[{}])
+        raise ApplicationHandlerStop
+    if not slots:
+        return
+
+    missing, errors = await _force_join_results(context, user.id, slots)
+    if missing or errors:
+        await _show_force_join_prompt(update, context, slots, errors=errors)
         raise ApplicationHandlerStop
 
 
@@ -1167,20 +1284,12 @@ async def restart_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
 async def clan_donate_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user_id = update.effective_user.id
-    if len(context.args) < 2:
-        await update.effective_message.reply_text("Usage: /clan donate <amount> @member")
-        return
     try:
-        amount_index = next(i for i, value in enumerate(context.args) if value.lstrip('-').isdigit())
-        amount = int(context.args[amount_index])
-    except ValueError:
-        await update.effective_message.reply_text("Donation amount must be a positive number.")
+        amount, recipient_name = parse_clan_donation_args(context.args)
+    except ValueError as exc:
+        await update.effective_message.reply_text(str(exc))
         return
-    except StopIteration:
-        await update.effective_message.reply_text("Donation amount must be a positive number.")
-        return
-    recipient_arg = next((value for i, value in enumerate(context.args) if i != amount_index), "")
-    recipient = db.get_user_by_username(recipient_arg.lstrip("@"))
+    recipient = db.get_user_by_username(recipient_name)
     if not recipient:
         await update.effective_message.reply_text("❌ Recipient player not found.")
         return
@@ -4059,6 +4168,420 @@ async def unban_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"✅ @{target.get('username') or target.get('display_name')} can use the bot again.")
 
 
+async def _edit_or_reply(query, text: str, reply_markup=None):
+    try:
+        await query.edit_message_text(text, reply_markup=reply_markup)
+    except Exception:
+        if query.message:
+            await query.message.reply_text(text, reply_markup=reply_markup)
+
+
+def _issue_force_join_confirmation(context, action: str) -> str:
+    token = secrets.token_urlsafe(8)
+    context.user_data.setdefault('force_join_confirmations', {})[action] = (
+        token, time.monotonic() + 300,
+    )
+    return token
+
+
+def _consume_force_join_confirmation(context, action: str, token: str) -> bool:
+    confirmations = context.user_data.setdefault('force_join_confirmations', {})
+    saved = confirmations.get(action)
+    if not saved:
+        return False
+    if saved[1] <= time.monotonic():
+        confirmations.pop(action, None)
+        return False
+    if saved[0] != token:
+        return False
+    confirmations.pop(action, None)
+    return True
+
+
+async def _show_admin_dashboard(update: Update, context: ContextTypes.DEFAULT_TYPE,
+                                edit: bool = False, notice: str = ""):
+    try:
+        slots = db.get_force_join_slots()
+        configured = sum(1 for slot in slots if slot.get('chat_id') is not None)
+        enabled = sum(1 for slot in slots if slot.get('enabled') and slot.get('chat_id') is not None)
+        status = f"Force-join slots: {configured}/4 configured, {enabled} enabled."
+    except Exception:
+        status = "Force-join settings are temporarily unavailable."
+    text = "🛡️ JUJUTSU HQ — ADMIN DASHBOARD\n\n" + (notice + "\n\n" if notice else "") + status
+    keyboard = InlineKeyboardMarkup([
+        [InlineKeyboardButton("📣 Force Join Management", callback_data='fj:manage')],
+        [InlineKeyboardButton("🧰 Existing Admin Commands", callback_data='admin:commands')],
+    ])
+    query = update.callback_query if edit else None
+    if query:
+        await _edit_or_reply(query, text, keyboard)
+    elif update.effective_message:
+        chat = update.effective_chat
+        rich_html = (
+            "<h2>🛡️ JUJUTSU HQ — ADMIN DASHBOARD</h2>"
+            f"<p>{notice or 'Administrative controls and service status.'}</p>"
+            "<table><tr><th>Force-join slots</th><th>Configured</th><th>Enabled</th></tr>"
+            f"<tr><td>Communities</td><td>{configured if 'configured' in locals() else '—'}/4</td>"
+            f"<td>{enabled if 'enabled' in locals() else '—'}</td></tr></table>"
+        )
+        widget_html = (
+            "<!doctype html><html><head><meta charset=\"utf-8\">"
+            "<meta name=\"viewport\" content=\"width=device-width,initial-scale=1\">"
+            "<style>body{margin:0;padding:16px;background:#111827;color:#f3f4f6;"
+            "font:16px system-ui,sans-serif}main{border:1px solid #374151;border-radius:14px;"
+            "padding:16px;background:#1f2937}h2{font-size:18px;color:#fca5a5;margin:0 0 12px}"
+            "p{color:#d1d5db}strong{color:#fff}</style></head><body><main>"
+            "<h2>JUJUTSU HQ</h2><p>Administrator controls</p>"
+            f"<p><strong>{configured if 'configured' in locals() else '—'}/4</strong> slots configured</p>"
+            f"<p><strong>{enabled if 'enabled' in locals() else '—'}</strong> communities enabled</p>"
+            "</main></body></html>"
+        )
+        await send_rich_or_fallback(
+            bot=context.bot,
+            token=BOT_TOKEN,
+            chat_id=chat.id,
+            rich_html=rich_html,
+            fallback_text=text,
+            reply_markup=keyboard,
+            private_chat=(chat.type == 'private'),
+            widget_html=widget_html,
+        )
+
+
+async def _show_admin_commands(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    text = (
+        "🧰 EXISTING ADMIN COMMANDS\n\n"
+        "/admin recalc all — Recalculate all player stats\n"
+        "/admin recalc @user — Recalculate a player's stats\n"
+        "/admin faction @user Sorcerer|Curse — Change a player's faction\n"
+        "/admin endbattle — End all active battles\n"
+        "/admin transferprogress @from @to — Move progression between accounts\n"
+        "/adminban @user [reason] — Ban a player\n"
+        "/adminunban @user — Unban a player\n"
+        "/admin forcejoin — Manage the four force-join slots"
+    )
+    keyboard = InlineKeyboardMarkup([[InlineKeyboardButton("◀️ Admin Dashboard", callback_data='admin:dashboard')]])
+    if update.callback_query:
+        await _edit_or_reply(update.callback_query, text, keyboard)
+    elif update.effective_message:
+        await update.effective_message.reply_text(text, reply_markup=keyboard)
+
+
+async def _show_force_join_dashboard(update: Update, context: ContextTypes.DEFAULT_TYPE,
+                                     notice: str = "", edit: bool = True):
+    slots = db.get_force_join_slots()
+    lines = ["📣 FORCE JOIN MANAGEMENT", ""]
+    if notice:
+        lines += [notice, ""]
+    for slot in slots:
+        number = int(slot['slot'])
+        if slot.get('chat_id') is None:
+            state = "Not configured"
+        else:
+            state = "Enabled" if slot.get('enabled') else "Disabled"
+            label = slot.get('display_name') or slot.get('username') or str(slot['chat_id'])
+            state += f" — {label}"
+        lines.append(f"Slot {number}: {state}")
+    rows = [[InlineKeyboardButton(f"Manage Slot {n}", callback_data=f'fj:slot:{n}')]
+            for n in range(1, 5)]
+    rows.append([
+        InlineKeyboardButton("Enable All", callback_data='fj:enable_all'),
+        InlineKeyboardButton("Disable All", callback_data='fj:disable_all'),
+    ])
+    rows.append([InlineKeyboardButton("◀️ Admin Dashboard", callback_data='admin:dashboard')])
+    markup = InlineKeyboardMarkup(rows)
+    query = update.callback_query if edit else None
+    if query:
+        await _edit_or_reply(query, "\n".join(lines), markup)
+    elif update.effective_message:
+        await update.effective_message.reply_text("\n".join(lines), reply_markup=markup)
+
+
+async def _show_force_join_slot(update: Update, context: ContextTypes.DEFAULT_TYPE,
+                                slot_number: int,
+                                notice: str = ""):
+    slot_number = validate_slot_number(slot_number)
+    slots = db.get_force_join_slots()
+    slot = next(item for item in slots if int(item['slot']) == slot_number)
+    if slot.get('chat_id') is None:
+        detail = f"Slot {slot_number} is not configured."
+        configured = False
+    else:
+        detail = (
+            f"Slot {slot_number}: {slot.get('display_name') or 'Community'}\n"
+            f"Status: {'Enabled' if slot.get('enabled') else 'Disabled'}\n"
+            f"Chat ID: {slot['chat_id']}\n"
+            f"Username: @{slot['username']}\n" if slot.get('username') else
+            f"Slot {slot_number}: {slot.get('display_name') or 'Community'}\n"
+            f"Status: {'Enabled' if slot.get('enabled') else 'Disabled'}\n"
+            f"Chat ID: {slot['chat_id']}\n"
+        )
+        detail += f"Join URL: {slot.get('invite_url') or 'Not set'}"
+        configured = True
+    text = "📣 FORCE JOIN — SLOT " + str(slot_number) + "\n\n" + (notice + "\n\n" if notice else "") + detail
+    rows = [[InlineKeyboardButton("⚙️ Configure / Replace", callback_data=f'fj:configure:{slot_number}')]]
+    if configured:
+        token = _issue_force_join_confirmation(context, f'toggle:{slot_number}')
+        rows.append([InlineKeyboardButton(
+            "Disable Slot" if slot.get('enabled') else "Enable Slot",
+            callback_data=f'fj:toggle:{slot_number}:{token}',
+        )])
+        rows.append([InlineKeyboardButton("Clear Slot", callback_data=f'fj:clear:{slot_number}')])
+    rows.append([InlineKeyboardButton("◀️ All Slots", callback_data='fj:manage')])
+    await _edit_or_reply(update.callback_query, text, InlineKeyboardMarkup(rows))
+
+
+async def _validate_and_save_force_join_slot(context, slot_number: int,
+                                             chat_ref: str, invite_url: str = "",
+                                             display_name: str = ""):
+    """Resolve a chat, require bot admin rights, then persist it disabled."""
+    chat = await context.bot.get_chat(chat_ref)
+    bot_member = await context.bot.get_chat_member(chat.id, context.bot.id)
+    if getattr(bot_member, 'status', None) not in ('administrator', 'creator'):
+        raise ValueError("The bot must be an administrator in that channel or group before it can verify members.")
+    actual_username = getattr(chat, 'username', None)
+    link = invite_url or public_join_url(actual_username)
+    if not link:
+        raise ValueError("This appears to be a private chat. Include its HTTPS t.me invite link.")
+    parsed = parse_force_join_input(f"{chat.id} | {link} | {display_name}")
+    label = parsed['display_name'] or getattr(chat, 'title', None) or actual_username or f"Community {slot_number}"
+    if not db.save_force_join_slot(
+        slot_number, int(chat.id), actual_username or "", label, parsed['invite_url'], enabled=False
+    ):
+        raise RuntimeError("The force-join slot could not be saved.")
+    context.application.bot_data.pop('force_join_cache', None)
+    return label, int(chat.id)
+
+
+async def force_join_config_input(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    """Consume a channel identifier or forwarded post for the pending admin slot."""
+    slot_number = context.user_data.get('force_join_config_slot')
+    if not slot_number:
+        return
+    user = update.effective_user
+    message = update.effective_message
+    if not user or not is_admin(user.id) or not message:
+        context.user_data.pop('force_join_config_slot', None)
+        return
+
+    chat_context = update.effective_chat
+    if chat_context and chat_context.type != 'private':
+        await message.reply_text("Please complete force-join configuration in a private chat with the bot.")
+        return
+    raw = (message.text or message.caption or "").strip()
+    if raw.startswith('/'):
+        command = raw.split(None, 1)[0].split('@', 1)[0].lower()
+        if command == '/cancel':
+            context.user_data.pop('force_join_config_slot', None)
+            context.user_data.pop('force_join_pending_chat', None)
+            await message.reply_text("Force-join configuration cancelled.")
+        return
+    if raw.startswith('.'):
+        return
+    pending = context.user_data.get('force_join_pending_chat')
+    try:
+        if pending:
+            parts = [part.strip() for part in raw.split("|", 1)]
+            invite_url = parts[0] if parts else ""
+            label = parts[1] if len(parts) > 1 else pending.get('title', '')
+            chat_ref = str(pending['chat_id'])
+        else:
+            origin = getattr(message, 'forward_origin', None)
+            forwarded_chat = getattr(origin, 'chat', None) if origin else None
+            if forwarded_chat:
+                chat_ref = str(forwarded_chat.id)
+                label = getattr(forwarded_chat, 'title', '') or ""
+                invite_url = ""
+            else:
+                parsed = parse_force_join_input(raw)
+                chat_ref = parsed['chat_ref']
+                invite_url = parsed['invite_url']
+                label = parsed['display_name']
+
+        # Fetch once to tell an incomplete private-channel setup from a real
+        # configuration error. The common validation helper repeats this
+        # lightweight lookup before saving to keep its own contract complete.
+        chat = await context.bot.get_chat(chat_ref)
+        if not invite_url and not getattr(chat, 'username', None):
+            context.user_data['force_join_pending_chat'] = {
+                'chat_id': int(chat.id), 'title': getattr(chat, 'title', '') or label,
+            }
+            await message.reply_text(
+                "Private channel/group received. Send its HTTPS t.me invite link, optionally followed by ` | Display name`."
+            )
+            return
+        saved_label, chat_id = await _validate_and_save_force_join_slot(
+            context, slot_number, str(chat.id), invite_url, label,
+        )
+        context.user_data.pop('force_join_config_slot', None)
+        context.user_data.pop('force_join_pending_chat', None)
+        await message.reply_text(
+            f"✅ Slot {slot_number} saved for {saved_label} (chat {chat_id}) and left disabled. "
+            "Review it in /admin forcejoin, then enable it when ready."
+        )
+    except ValueError as exc:
+        await message.reply_text(f"❌ {exc}")
+    except Exception as exc:
+        logger.warning("Force-join slot configuration failed (%s)", type(exc).__name__)
+        await message.reply_text(
+            "❌ Telegram could not validate or save this channel. Confirm the bot is an administrator and retry."
+        )
+
+
+async def force_join_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
+    query = update.callback_query
+    data = str(query.data or "")
+
+    if data == 'fj:verify':
+        try:
+            slots = db.get_force_join_slots(enabled_only=True)
+        except Exception as exc:
+            logger.warning("Force-join verification config lookup failed (%s)", type(exc).__name__)
+            await _show_force_join_prompt(update, context, [], errors=[{}])
+            return
+        cache = context.application.bot_data.setdefault('force_join_cache', {})
+        for key in [key for key in cache if key[0] == query.from_user.id]:
+            cache.pop(key, None)
+        missing, errors = await _force_join_results(context, query.from_user.id, slots, refresh=True)
+        if errors or missing:
+            await _show_force_join_prompt(update, context, slots, errors=errors)
+            return
+        try:
+            await query.answer("Membership verified.")
+        except Exception:
+            pass
+        await _edit_or_reply(
+            query,
+            "✅ Membership verified. You may now use the bot. Send /start or retry your command.",
+            InlineKeyboardMarkup([[InlineKeyboardButton("Begin", callback_data='start_battle')]]),
+        )
+        return
+
+    if not is_admin(query.from_user.id):
+        await query.answer("Admin access required.", show_alert=True)
+        return
+    try:
+        if data == 'admin:dashboard':
+            await query.answer()
+            await _show_admin_dashboard(update, context, edit=True)
+        elif data == 'admin:commands':
+            await query.answer()
+            await _show_admin_commands(update, context)
+        elif data == 'fj:manage':
+            context.user_data.pop('force_join_config_slot', None)
+            context.user_data.pop('force_join_pending_chat', None)
+            await query.answer()
+            await _show_force_join_dashboard(update, context)
+        elif data.startswith('fj:slot:'):
+            context.user_data.pop('force_join_config_slot', None)
+            context.user_data.pop('force_join_pending_chat', None)
+            number = validate_slot_number(data.split(':')[2])
+            await query.answer()
+            await _show_force_join_slot(update, context, number)
+        elif data.startswith('fj:configure:'):
+            number = validate_slot_number(data.split(':')[2])
+            context.user_data['force_join_config_slot'] = number
+            context.user_data.pop('force_join_pending_chat', None)
+            await query.answer()
+            await _edit_or_reply(
+                query,
+                f"Configure force-join slot {number}. Send `@channel | https://t.me/invite | Display name` or a numeric chat ID. "
+                "Public channels can omit the invite URL. You may also forward a channel post; private channels will need an invite link.",
+                InlineKeyboardMarkup([[InlineKeyboardButton("Cancel", callback_data='fj:manage')]]),
+            )
+        elif data.startswith('fj:toggle:'):
+            _, _, raw_number, token = data.split(':', 3)
+            number = validate_slot_number(raw_number)
+            if not _consume_force_join_confirmation(context, f'toggle:{number}', token):
+                await query.answer("This slot action is stale. Reopen the slot menu.", show_alert=True)
+                return
+            slot = next(item for item in db.get_force_join_slots() if int(item['slot']) == number)
+            if slot.get('chat_id') is None:
+                await query.answer("Configure this slot first.", show_alert=True)
+                return
+            enabled = not bool(slot.get('enabled'))
+            if not db.set_force_join_slot_enabled(number, enabled):
+                raise RuntimeError("The requested slot could not be updated.")
+            context.application.bot_data.pop('force_join_cache', None)
+            await query.answer("Slot enabled." if enabled else "Slot disabled.")
+            await _show_force_join_slot(update, context, number)
+        elif data == 'fj:enable_all':
+            await query.answer()
+            token = _issue_force_join_confirmation(context, 'enable_all')
+            await _edit_or_reply(
+                query,
+                "Enable every configured force-join slot? New and existing non-admin users will need to join all enabled communities.",
+                InlineKeyboardMarkup([
+                    [InlineKeyboardButton("Confirm Enable All", callback_data=f'fj:confirm:enable_all:{token}')],
+                    [InlineKeyboardButton("Cancel", callback_data='fj:manage')],
+                ]),
+            )
+        elif data.startswith('fj:confirm:enable_all:'):
+            token = data.rsplit(':', 1)[-1]
+            if not _consume_force_join_confirmation(context, 'enable_all', token):
+                await query.answer("This confirmation expired. Reopen the admin panel.", show_alert=True)
+                return
+            changed = db.set_all_force_join_slots_enabled(True)
+            context.application.bot_data.pop('force_join_cache', None)
+            await query.answer(f"Enabled {changed} configured slot(s).")
+            await _show_force_join_dashboard(update, context, notice=f"Enabled {changed} configured slot(s).")
+        elif data == 'fj:disable_all':
+            await query.answer()
+            token = _issue_force_join_confirmation(context, 'disable_all')
+            await _edit_or_reply(
+                query,
+                "Disable membership checks for every configured community?",
+                InlineKeyboardMarkup([
+                    [InlineKeyboardButton("Confirm Disable All", callback_data=f'fj:confirm:disable_all:{token}')],
+                    [InlineKeyboardButton("Cancel", callback_data='fj:manage')],
+                ]),
+            )
+        elif data.startswith('fj:confirm:disable_all:'):
+            token = data.rsplit(':', 1)[-1]
+            if not _consume_force_join_confirmation(context, 'disable_all', token):
+                await query.answer("This confirmation expired. Reopen the admin panel.", show_alert=True)
+                return
+            changed = db.set_all_force_join_slots_enabled(False)
+            context.application.bot_data.pop('force_join_cache', None)
+            await query.answer(f"Disabled {changed} configured slot(s).")
+            await _show_force_join_dashboard(update, context, notice=f"Disabled {changed} configured slot(s).")
+        elif data.startswith('fj:clear:'):
+            number = validate_slot_number(data.split(':')[2])
+            await query.answer()
+            token = _issue_force_join_confirmation(context, f'clear:{number}')
+            await _edit_or_reply(
+                query,
+                f"Clear slot {number}? This removes only that slot's saved channel settings.",
+                InlineKeyboardMarkup([
+                    [InlineKeyboardButton("Confirm Clear", callback_data=f'fj:confirm:clear:{number}:{token}')],
+                    [InlineKeyboardButton("Cancel", callback_data=f'fj:slot:{number}')],
+                ]),
+            )
+        elif data.startswith('fj:confirm:clear:'):
+            _, _, _, raw_number, token = data.split(':', 4)
+            number = validate_slot_number(raw_number)
+            if not _consume_force_join_confirmation(context, f'clear:{number}', token):
+                await query.answer("This confirmation expired. Reopen the admin panel.", show_alert=True)
+                return
+            if not db.clear_force_join_slot(number):
+                raise RuntimeError("The requested slot was not cleared.")
+            context.application.bot_data.pop('force_join_cache', None)
+            context.user_data.pop('force_join_config_slot', None)
+            context.user_data.pop('force_join_pending_chat', None)
+            await query.answer("Slot cleared.")
+            await _show_force_join_dashboard(update, context, notice=f"Slot {number} cleared.")
+        else:
+            await query.answer("This admin action is no longer available.", show_alert=True)
+    except (ValueError, IndexError, StopIteration):
+        await query.answer("Invalid or stale force-join action. Reopen the admin panel.", show_alert=True)
+    except Exception as exc:
+        logger.exception("Force-join admin callback failed (%s)", type(exc).__name__)
+        try:
+            await query.answer("Could not complete this action. Check the database and retry.", show_alert=True)
+        except Exception:
+            pass
+
+
 async def admin_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     if not is_admin(user.id):
@@ -4066,18 +4589,18 @@ async def admin_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         return
 
     if not context.args:
-        await update.effective_message.reply_text(
-            "⚠️ **Admin Commands:**\n"
-            "/admin recalc all — Recalculate all player stats\n"
-            "/admin recalc @user — Recalculate a player's stats\n"
-            "/admin faction @user Sorcerer|Curse — Change a player's faction\n"
-            "/admin endbattle — End all active battles\n"
-            "/admin transferprogress @from @to — Move progression between accounts",
-            parse_mode='Markdown'
-        )
+        await _show_admin_dashboard(update, context)
         return
 
     sub = context.args[0].lower()
+
+    if sub in ('help', 'commands'):
+        await _show_admin_commands(update, context)
+        return
+
+    if sub in ('forcejoin', 'force-join'):
+        await _show_force_join_dashboard(update, context, edit=False)
+        return
 
     if sub in ('endbattle', 'endbattles'):
         await adminendbattle_command(update, context)
@@ -4747,6 +5270,10 @@ async def button_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
     query = update.callback_query
     data = query.data
 
+    if data.startswith(('fj:', 'admin:')):
+        await force_join_callback(update, context)
+        return
+
     # NOTE: do NOT call query.answer() here — sub-handlers call it themselves
     # so they can pass show_alert messages. Answering upfront blocks that.
 
@@ -5091,7 +5618,14 @@ def main():
     application.add_handler(CommandHandler("adminendbattle", adminendbattle_command))
     application.add_handler(CommandHandler("adminban", adminban_command))
     application.add_handler(CommandHandler("admin", admin_command))
-    application.add_handler(MessageHandler(filters.ALL, banned_user_guard), group=-1)
+    application.add_handler(TypeHandler(Update, banned_user_guard), group=-1)
+    application.add_handler(
+        MessageHandler(
+            filters.TEXT | filters.ATTACHMENT,
+            force_join_config_input,
+        ),
+        group=1,
+    )
 
     # Debug — owner-only full diagnostic
     application.add_handler(CommandHandler("debug", debug_command))
