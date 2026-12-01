@@ -14,6 +14,7 @@ from rich_messages import (
 )
 from telegram_api import send_rich_or_fallback
 from commands.battle import build_battle_commands
+from commands.wallet import build_wallet_command
 
 ROOT = Path(__file__).parent
 
@@ -66,7 +67,7 @@ def test_inline_keyboard_mapping_or_safe_fallback():
     assert buttons.startswith("<tg-button-row>")
     assert 'type="callback_data"' in buttons and 'data="pvp_accept_10_20"' in buttons
     assert 'type="url"' in buttons and 'url="https://t.me/example"' in buttons
-    assert render_rich_card("CHALLENGE\nAccept?", reply_markup=markup).endswith(buttons)
+    assert buttons in render_rich_card("CHALLENGE\nAccept?", reply_markup=markup)
 
     unsupported = {"inline_keyboard": [[{"text": "Unsupported", "login_url": {"url": "https://example.com"}}]]}
     assert inline_keyboard_to_rich_html(unsupported) is None
@@ -75,12 +76,19 @@ def test_inline_keyboard_mapping_or_safe_fallback():
 
 def test_pvp_decline_is_restricted_to_target_and_callback_routes_both_ids():
     class Query:
-        def __init__(self, user_id):
+        def __init__(self, user_id, photo=None):
             self.from_user = SimpleNamespace(id=user_id)
             self.answer = AsyncMock()
             self.edit_message_text = AsyncMock()
+            self.edit_message_caption = AsyncMock()
+            self.edit_message_reply_markup = AsyncMock()
+            self.message = SimpleNamespace(photo=photo, reply_text=AsyncMock())
 
-    handler = extract_async_function("handle_pvp_decline", {})
+    edit_card = extract_async_function("_edit_or_send_card", {"logger": SimpleNamespace(info=Mock())})
+    handler = extract_async_function(
+        "handle_pvp_decline",
+        {"_edit_or_send_card": edit_card, "_safe_telegram_caption": lambda text: text},
+    )
 
     async def check_decline():
         wrong = Query(99)
@@ -93,6 +101,12 @@ def test_pvp_decline_is_restricted_to_target_and_callback_routes_both_ids():
         await handler(SimpleNamespace(callback_query=right), None, 10, 20)
         right.answer.assert_awaited_once()
         right.edit_message_text.assert_awaited_once()
+
+        photo = Query(20, photo=[object()])
+        await handler(SimpleNamespace(callback_query=photo), None, 10, 20)
+        photo.edit_message_caption.assert_awaited_once()
+        assert photo.edit_message_caption.await_args.kwargs.get("reply_markup") is None
+        photo.edit_message_text.assert_not_awaited()
 
     asyncio.run(check_decline())
 
@@ -108,6 +122,181 @@ def test_pvp_decline_is_restricted_to_target_and_callback_routes_both_ids():
 
     dispatch_context = SimpleNamespace()
     asyncio.run(check_route())
+
+
+def test_characters_button_replaces_the_invoking_menu_card():
+    from telegram import InlineKeyboardMarkup
+
+    edit_card = AsyncMock()
+    user = SimpleNamespace(id=71, username="yuji", first_name="Yuji")
+    query = SimpleNamespace(answer=AsyncMock(), message=SimpleNamespace())
+    update = SimpleNamespace(effective_user=user, callback_query=query)
+    database = SimpleNamespace(
+        get_player=Mock(return_value={"user_id": user.id}),
+        get_or_create_player=Mock(),
+        get_all_characters=Mock(return_value=[{"id": 1}]),
+        player_owns_character=Mock(return_value=False),
+    )
+    handler = extract_async_function(
+        "characters_command",
+        {
+            "db": database,
+            "_build_char_page": Mock(return_value=("Roster card", InlineKeyboardMarkup([]), {"id": 1})),
+            "_send_personal_card": edit_card,
+        },
+    )
+    context = SimpleNamespace(args=[], user_data={})
+
+    async def run():
+        await handler(update, context)
+        edit_card.assert_awaited_once_with(
+            update, context, "Roster card", reply_markup=edit_card.await_args.kwargs["reply_markup"]
+        )
+
+    asyncio.run(run())
+
+
+def test_characters_callback_routes_to_replacing_command():
+    query = SimpleNamespace(data="choose_char", answer=AsyncMock())
+    update = SimpleNamespace(callback_query=query)
+    context = SimpleNamespace(args=["stale"])
+    characters = AsyncMock()
+    dispatch = extract_async_function(
+        "_dispatch_button_callback", {"characters_command": characters}
+    )
+
+    async def run():
+        await dispatch(update, context)
+        query.answer.assert_awaited_once()
+        characters.assert_awaited_once_with(update, context)
+        assert context.args == []
+
+    asyncio.run(run())
+
+
+def test_personal_card_sends_sensitive_content_only_to_private_chat():
+    user = SimpleNamespace(id=505)
+    group_message = SimpleNamespace(reply_text=AsyncMock())
+    update = SimpleNamespace(
+        effective_chat=SimpleNamespace(type="supergroup"),
+        effective_user=user,
+        effective_message=group_message,
+        callback_query=None,
+    )
+    sent = SimpleNamespace(message_id=77, chat_id=user.id)
+    bot = SimpleNamespace(send_message=AsyncMock(return_value=sent))
+    helper = extract_async_function(
+        "_send_personal_card",
+        {
+            "_edit_or_send_card": AsyncMock(),
+            "logger": SimpleNamespace(info=Mock()),
+        },
+    )
+
+    async def run():
+        await helper(update, SimpleNamespace(bot=bot), "PRIVATE BALANCE: 9999")
+        bot.send_message.assert_awaited_once()
+        assert bot.send_message.await_args.kwargs["chat_id"] == user.id
+        assert "PRIVATE BALANCE: 9999" in bot.send_message.await_args.kwargs["text"]
+        group_message.reply_text.assert_awaited_once()
+        assert "9999" not in group_message.reply_text.await_args.args[0]
+
+    asyncio.run(run())
+
+
+def test_wallet_balance_is_not_replied_to_a_group():
+    user = SimpleNamespace(id=606)
+    group_message = SimpleNamespace(reply_text=AsyncMock())
+    update = SimpleNamespace(
+        effective_user=user,
+        effective_chat=SimpleNamespace(type="group"),
+        effective_message=group_message,
+    )
+    bot = SimpleNamespace(send_message=AsyncMock())
+    handler = build_wallet_command(
+        SimpleNamespace(get_player=Mock(return_value={
+            "display_name": "Yuji", "yen": 9999, "level": 3, "rank": "Grade 2"
+        })),
+        None,
+        lambda amount: f"{amount:,}",
+    )
+
+    async def run():
+        await handler(update, SimpleNamespace(bot=bot))
+        bot.send_message.assert_awaited_once()
+        assert bot.send_message.await_args.kwargs["chat_id"] == user.id
+        assert "9,999" in bot.send_message.await_args.kwargs["text"]
+        group_message.reply_text.assert_awaited_once()
+        assert "9,999" not in group_message.reply_text.await_args.args[0]
+
+    asyncio.run(run())
+
+
+def test_private_rich_cards_get_navigation_and_battle_actions_only_in_private():
+    nav = render_rich_card("PROFILE\nHP: 100 | CE: 50", private_chat=True)
+    assert 'data="nav:home"' in nav and 'data="nav:characters"' in nav
+    assert "nav:profile" in nav and "<table>" in nav
+
+    battle = render_rich_card("CURSED SPIRIT APPEARS!\nHP: 90", private_chat=True)
+    assert 'data="battle:attack"' in battle
+    assert 'data="battle:moves"' in battle and 'data="battle:flee"' in battle
+
+    group_card = render_rich_card("CURSED SPIRIT APPEARS!\nHP: 90", private_chat=False)
+    assert "battle:attack" not in group_card and "nav:home" not in group_card
+
+
+def test_group_shop_purchase_does_not_edit_shared_card_or_expose_balance():
+    query = SimpleNamespace(
+        from_user=SimpleNamespace(id=88),
+        message=SimpleNamespace(chat=SimpleNamespace(type="supergroup")),
+        answer=AsyncMock(),
+        edit_message_text=AsyncMock(),
+    )
+    bot = SimpleNamespace(send_message=AsyncMock())
+    database = SimpleNamespace(
+        get_player=Mock(return_value={"user_id": 88}),
+        purchase_shop_item=Mock(return_value={
+            "ok": True,
+            "item": {"name": "Healing Elixir", "description": "Restores HP"},
+            "remaining": 1234,
+        }),
+    )
+    handler = extract_async_function(
+        "handle_purchase",
+        {
+            "db": database,
+            "format_yen": lambda value: f"{value:,}",
+            "_edit_or_send_card": AsyncMock(),
+            "logger": SimpleNamespace(info=Mock()),
+        },
+    )
+    context = SimpleNamespace(bot=bot)
+
+    async def run():
+        await handler(SimpleNamespace(callback_query=query), context, 5)
+        query.edit_message_text.assert_not_awaited()
+        query.answer.assert_awaited_once()
+        bot.send_message.assert_awaited_once()
+        assert bot.send_message.await_args.kwargs["chat_id"] == 88
+        assert "1,234" in bot.send_message.await_args.kwargs["text"]
+
+    asyncio.run(run())
+
+
+def test_personal_pagination_rejects_another_players_callback():
+    dispatch = extract_async_function("_dispatch_button_callback", {})
+    query = SimpleNamespace(
+        data="inv_page_1_101",
+        from_user=SimpleNamespace(id=202),
+        answer=AsyncMock(),
+    )
+
+    async def run():
+        await dispatch(SimpleNamespace(callback_query=query), SimpleNamespace())
+        query.answer.assert_awaited_once()
+        assert query.answer.await_args.kwargs.get("show_alert") is True
+
+    asyncio.run(run())
 
 
 def test_callback_wrapper_acknowledges_unexpected_exceptions():
@@ -243,18 +432,28 @@ async def test_rich_send_edit_and_ptb_fallback():
         result = await bot.send_message(chat_id=7, text="Fallback card", reply_markup=markup)
     assert result == "legacy"
     legacy.assert_awaited_once()
+    fallback_markup = legacy.await_args.kwargs["reply_markup"]
+    callback_data = [b.callback_data for row in fallback_markup.inline_keyboard for b in row]
+    assert "nav:home" in callback_data
 
 
 def run():
     test_rich_html_rendering_and_sanitization()
     test_inline_keyboard_mapping_or_safe_fallback()
     test_pvp_decline_is_restricted_to_target_and_callback_routes_both_ids()
+    test_characters_button_replaces_the_invoking_menu_card()
+    test_characters_callback_routes_to_replacing_command()
+    test_personal_card_sends_sensitive_content_only_to_private_chat()
+    test_wallet_balance_is_not_replied_to_a_group()
+    test_private_rich_cards_get_navigation_and_battle_actions_only_in_private()
+    test_group_shop_purchase_does_not_edit_shared_card_or_expose_balance()
+    test_personal_pagination_rejects_another_players_callback()
     test_callback_wrapper_acknowledges_unexpected_exceptions()
     test_stale_character_page_answers_once_with_an_alert()
     test_pve_battle_start_is_blocked_by_active_pvp()
     asyncio.run(test_interactive_cards_skip_widgets_and_embed_controls())
     asyncio.run(test_rich_send_edit_and_ptb_fallback())
-    print("Rich Message rendering, callback repair, API payload, and PTB fallback tests passed")
+    print("Rich Message rendering, navigation, media-safe callbacks, group privacy, and PTB fallback tests passed")
 
 
 if __name__ == "__main__":

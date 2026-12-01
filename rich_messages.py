@@ -15,7 +15,7 @@ import re
 from html.parser import HTMLParser
 from typing import Any
 
-from telegram import Bot, Message
+from telegram import Bot, InlineKeyboardButton, InlineKeyboardMarkup, Message
 
 from telegram_api import _try_bot_api
 
@@ -268,7 +268,96 @@ def inline_keyboard_to_rich_html(reply_markup) -> str | None:
     return "".join(result)
 
 
-def render_rich_card(text: str, parse_mode: Any = None, reply_markup=None) -> str | None:
+_PRIVATE_NAVIGATION = (
+    ("🏠 Home", "nav:home"),
+    ("🎭 Characters", "nav:characters"),
+    ("🏪 Shop", "nav:shop"),
+    ("👤 Profile", "nav:profile"),
+)
+_BATTLE_ACTIONS = (
+    ("⚔️ Attack", "battle:attack"),
+    ("📋 Moves", "battle:moves"),
+    ("💨 Flee", "battle:flee"),
+)
+
+
+def _screen_actions(text: str, private_chat: bool, reply_markup=None):
+    """Keep personal navigation and battle state out of shared group messages."""
+    if not private_chat:
+        return []
+    title, _ = _plain_title(text)
+    lowered = title.lower()
+    if any(word in lowered for word in ("admin", "force join", "slot management")):
+        return []
+    markup = _markup_dict(reply_markup)
+    if markup:
+        for row in markup.get("inline_keyboard", []):
+            for button in row:
+                data = str(button.get("callback_data", "")) if isinstance(button, dict) else ""
+                if data.startswith(("admin:", "fj:")):
+                    return []
+    if "challenge" not in lowered and any(
+        word in lowered for word in ("battle", "round", "cursed spirit", "moves")
+    ):
+        return [_BATTLE_ACTIONS]
+    return [_PRIVATE_NAVIGATION]
+
+
+def _screen_actions_html(text: str, private_chat: bool, reply_markup=None) -> str:
+    rows = []
+    for action_row in _screen_actions(text, private_chat, reply_markup):
+        buttons = "".join(
+            f'<tg-button type="callback_data" style="primary" data="{data}">{html.escape(label)}</tg-button>'
+            for label, data in action_row
+        )
+        rows.append(f"<tg-button-row>{buttons}</tg-button-row>")
+    return "".join(rows)
+
+
+def _fallback_keyboard(reply_markup, text: str, private_chat: bool):
+    """Mirror contextual Rich Message actions in PTB fallback keyboards."""
+    actions = _screen_actions(text, private_chat, reply_markup)
+    if not actions:
+        return reply_markup
+    markup = _markup_dict(reply_markup)
+    if reply_markup is not None and (not markup or not isinstance(markup.get("inline_keyboard"), list)):
+        return reply_markup
+    rows = list(markup.get("inline_keyboard", [])) if markup else []
+    for action_row in actions:
+        rows.append([InlineKeyboardButton(label, callback_data=data) for label, data in action_row])
+    return InlineKeyboardMarkup(rows)
+
+
+def _is_private_chat(chat_id) -> bool:
+    try:
+        return int(chat_id) > 0
+    except (TypeError, ValueError):
+        return False
+
+
+def _fallback_call(method, leading_args, extra_args, kwargs, markup):
+    """Replace reply_markup safely whether callers supplied it positionally or by name."""
+    forwarded_args = list(extra_args)
+    forwarded_kwargs = dict(kwargs)
+    parameters = list(inspect.signature(method).parameters)
+    try:
+        markup_index = parameters.index("reply_markup") - len(leading_args) - 1
+    except ValueError:
+        markup_index = -1
+    if markup_index >= 0 and len(forwarded_args) > markup_index:
+        forwarded_args[markup_index] = markup
+    else:
+        forwarded_kwargs["reply_markup"] = markup
+    return forwarded_args, forwarded_kwargs
+
+
+def render_rich_card(
+    text: str,
+    parse_mode: Any = None,
+    reply_markup=None,
+    *,
+    private_chat: bool = False,
+) -> str | None:
     """Create a branded Rich Message card, or None if controls can't be embedded."""
     buttons = inline_keyboard_to_rich_html(reply_markup)
     if buttons is None:
@@ -277,10 +366,12 @@ def render_rich_card(text: str, parse_mode: Any = None, reply_markup=None) -> st
     body_html = _markdown_html(body, parse_mode) if body else ""
     title_html = html.escape(title, quote=False)
     return (
-        "<blockquote><b>JUJUTSU HIGH</b> · <i>RPG</i></blockquote>"
+        "<blockquote><b>JUJUTSU HIGH</b> · <i>RPG INTERFACE</i></blockquote>"
         f"<h3>{title_html}</h3>"
         f"{body_html}"
         f"{buttons}"
+        f"{_screen_actions_html(text, private_chat, reply_markup)}"
+        "<blockquote><i>JJK RPG · Your story continues</i></blockquote>"
     )
 
 
@@ -318,12 +409,16 @@ class RichMessageBot(Bot):
         return await super().send_message(*args, **kwargs)
 
     async def send_message(self, chat_id, text, *args, **kwargs):
+        bound = None
         try:
             bound = inspect.signature(Bot.send_message).bind(self, chat_id, text, *args, **kwargs)
             bound.apply_defaults()
             params = bound.arguments
             markup = params.get("reply_markup")
-            rich_html = render_rich_card(text, params.get("parse_mode"), markup)
+            private_chat = _is_private_chat(params.get("chat_id"))
+            rich_html = render_rich_card(
+                text, params.get("parse_mode"), markup, private_chat=private_chat
+            )
             if rich_html is not None:
                 payload = {"chat_id": chat_id, "rich_message": {"html": rich_html}}
                 for key in (
@@ -347,15 +442,28 @@ class RichMessageBot(Bot):
                     return Message.de_json(result, self)
         except Exception as exc:
             logger.warning("Rich Message send preparation failed (%s); using PTB", type(exc).__name__)
-        return await super().send_message(chat_id, text, *args, **kwargs)
+        try:
+            markup = bound.arguments.get("reply_markup") if bound else kwargs.get("reply_markup")
+            markup = _fallback_keyboard(markup, str(text or ""), _is_private_chat(chat_id))
+            forwarded_args, forwarded_kwargs = _fallback_call(
+                Bot.send_message, (chat_id, text), args, kwargs, markup
+            )
+            return await super().send_message(chat_id, text, *forwarded_args, **forwarded_kwargs)
+        except Exception as exc:
+            logger.warning("PTB send fallback keyboard merge failed (%s): %s", type(exc).__name__, exc)
+            return await super().send_message(chat_id, text, *args, **kwargs)
 
     async def edit_message_text(self, text, *args, **kwargs):
+        bound = None
         try:
             bound = inspect.signature(Bot.edit_message_text).bind(self, text, *args, **kwargs)
             bound.apply_defaults()
             params = bound.arguments
             markup = params.get("reply_markup")
-            rich_html = render_rich_card(text, params.get("parse_mode"), markup)
+            private_chat = _is_private_chat(params.get("chat_id"))
+            rich_html = render_rich_card(
+                text, params.get("parse_mode"), markup, private_chat=private_chat
+            )
             if rich_html is not None:
                 payload = {
                     "rich_message": {"html": rich_html},
@@ -378,4 +486,16 @@ class RichMessageBot(Bot):
                     return Message.de_json(result, self) if isinstance(result, dict) else result
         except Exception as exc:
             logger.warning("Rich Message edit preparation failed (%s); using PTB", type(exc).__name__)
-        return await super().edit_message_text(text, *args, **kwargs)
+        try:
+            params = bound.arguments if bound else {}
+            markup = params.get("reply_markup", kwargs.get("reply_markup"))
+            markup = _fallback_keyboard(
+                markup, str(text or ""), _is_private_chat(params.get("chat_id", kwargs.get("chat_id")))
+            )
+            forwarded_args, forwarded_kwargs = _fallback_call(
+                Bot.edit_message_text, (text,), args, kwargs, markup
+            )
+            return await super().edit_message_text(text, *forwarded_args, **forwarded_kwargs)
+        except Exception as exc:
+            logger.warning("PTB edit fallback keyboard merge failed (%s): %s", type(exc).__name__, exc)
+            return await super().edit_message_text(text, *args, **kwargs)

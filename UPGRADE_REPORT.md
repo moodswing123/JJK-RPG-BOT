@@ -1,61 +1,82 @@
-# JJK RPG Bot upgrade report
+# JJK RPG Bot Rich Message follow-up report
 
-**Author:** Manus AI
+**Project:** JJK-RPG-BOT
+**Baseline:** `4fdeac6` (`origin/main`)
+**Status:** Follow-up implementation and local regression suite complete. Production Telegram, PostgreSQL, and Railway validation were not performed.
 
-## Delivery status
+## Summary
 
-The follow-up implements a bot-wide Rich Message path for text replies and callback edits, embeds supported actions in the HTML message, and repairs several callback and battle-start defects. The earlier four-slot force-join flow and `/clan donate` repair remain in the project. Existing gameplay, PostgreSQL storage, commands, aliases, permissions, and Railway configuration were preserved; no player data migration or database reset was added in this follow-up.
+The bot now routes normal text sends and text edits through the shared Rich Message adapter. The adapter wraps existing command output in a branded HTML card, uses HTML tables for compact metric rows where detected, places supported callback/URL actions inside the Rich Message, and falls back to ordinary PTB text and inline keyboards when Rich Message delivery is unsupported or rejected. No gameplay engine, player-data schema, database contents, PostgreSQL migration, or Railway configuration was changed in this follow-up.
 
-## Rich Message design
+The Characters menu button now invokes the roster handler with clean arguments and replaces the current private text card. Personal account screens are delivered by DM when invoked in groups. Group shop purchases retain the shared catalog and send the receipt/balance privately. PvE/PvP battle cards, wallet, start, profile, character roster and gear pages use text-first Rich Message-compatible delivery instead of image captions.
 
-The application now uses a shared Rich Message renderer for PTB text sends and edits. It builds a branded card, translates Markdown to HTML, sanitizes HTML input, and promotes compact metric rows to tables. Supported callback and URL controls are placed in Rich Message button rows. Telegram's Rich Message API defines the HTML message structure and button types, while `editMessageText` is used for text-card updates [1] [2] [3] [5].
+## Rich Message behavior and fallback
 
-Buttons that can be represented use the existing callback-data path, so the project does not depend on WidgetQuery updates for interaction. If Telegram rejects a Rich Message, or a keyboard contains a button type the adapter cannot safely map, the bot falls back to PTB text with the original inline keyboard. The existing static HTML Widget is reserved for content with no interactive controls; Telegram documents Widgets as a separate query lifecycle and private-chat feature [4] [6].
+`RichMessageBot` attempts Telegram `sendRichMessage` for text sends and `editMessageText` for text-card edits. Supported existing inline callback and URL controls are rendered as Rich Message button rows. Private messages also receive contextual Home/Characters/Shop/Profile navigation; private battle and move cards receive Attack/Moves/Flee actions. Personal navigation and battle quick actions are not injected into group messages. In the PTB fallback, equivalent private actions are merged into the existing inline keyboard; group functionality remains usable without widgets.
 
-Photo-based screens still use their existing photo captions and conventional inline keyboards. Rich Message conversion covers text sends and text edits, not photo captions. Unsupported Rich Message clients or API requests therefore use the established PTB fallback.
+The existing static-widget helper remains separate and optional. Essential interactions use callback data, not WidgetQuery updates. The text-first card migration removed the active photo-send paths from bot and command handlers. Caption-edit fallbacks remain only for safely handling legacy photo-backed messages already present in chats.
 
-## Repairs
+## Repairs and privacy changes
 
-- Character paging retains the `owned` or `all` filter. Stale roster pages receive an alert, and the callback is answered once. Character selection recalculates player stats and reapplies artifact bonuses.
-- Inventory page buttons edit the current inventory message where possible. Gear page buttons edit the current text card or fall back to a replacement message. Gear usage instructions now match `/gear equip <name>` and `/equip <item name or number>` behavior.
-- PvP decline buttons include both participant IDs and can only be used by the challenged recipient. Malformed legacy decline payloads are rejected. PvP checks prevent a participant already in active PvP from opening a PvE or bot battle, issuing another PvP challenge, or accepting a second PvP battle.
-- Help-page edit failures now produce a replacement message instead of failing silently. Callback exceptions trigger a best-effort alert so Telegram's button spinner is not left unresolved.
+- Characters button: clears stale command arguments and routes to `/characters`; in private chats the roster replaces the menu card rather than creating an unrelated second message.
+- Character paging, selection, shop purchase, PvP accept/decline, battle quick actions, and help navigation keep their existing callback handlers and gameplay operations. Photo-backed PvP decline remains safe through `editMessageCaption` with the old keyboard removed.
+- Inventory, gear, and techniques pages now have owner-bound pagination callback data. Profile, wallet, stats, rank, mission progress, character roster, inventory, gear, and techniques content is sent privately when invoked in a group; group callbacks replace personal content with a neutral notice when possible.
+- Group shop purchases leave the shared Buy controls intact and send the buyer-specific receipt and remaining balance to the buyer's private chat.
+- Added `/techniques [page]` pagination and corrected command-help aliases/instructions, including the `/admin unban @user` syntax.
+- PvE start and PvP acceptance display text-first cards and retain battle HUD message references. The existing battle engine and database-backed progression remain in use.
 
 ## Verification
 
-Python compilation passed for the bot, battle module, Rich Message/API modules, project helpers, and test scripts. All eleven direct-run test scripts passed: `test_force_join.py`, `test_gear_command.py`, `test_gear_command_runtime.py`, `test_gear_purchase_behavior.py`, `test_gemini_debugger.py`, `test_gemini_fallback.py`, `test_item_aliases_behavior.py`, `test_railway_startup_import.py`, `test_railway_startup_manifest.py`, `test_requested_bot_fixes.py`, and `test_rich_messages.py`.
+All eleven direct-run regression scripts passed:
 
-The Rich Message tests exercise plain-text and Markdown/HTML rendering, metric tables, sanitization, supported and unsupported keyboard mapping, send/edit payloads, PTB fallback, callback routing and acknowledgement, recipient-only PvP decline, stale character pagination, and the active-PvP/PvE start guard. The existing force-join tests continue to cover four-slot bounds, configuration validation, membership status handling, authorization, Bot API fallback, and additive bulk updates.
+1. `test_force_join.py`
+2. `test_gear_command.py`
+3. `test_gear_command_runtime.py`
+4. `test_gear_purchase_behavior.py`
+5. `test_gemini_debugger.py`
+6. `test_gemini_fallback.py`
+7. `test_item_aliases_behavior.py`
+8. `test_railway_startup_import.py`
+9. `test_railway_startup_manifest.py`
+10. `test_requested_bot_fixes.py`
+11. `test_rich_messages.py`
 
-No live Telegram request was made. The PostgreSQL migration was not run against a production database, and no Railway deployment or client-rendering test was performed. The tests establish local behavior only; they do not prove Telegram-side Rich Message rendering, permissions, channel membership, PostgreSQL availability, or deployment success.
+Python compilation also passed for all 29 Python source files without writing bytecode. The Rich Message regression script covers HTML/Markdown rendering and sanitization, metric tables, inline-button mapping, Rich Message send/edit payloads, PTB fallback keyboard merging, Characters callback routing, photo-backed PvP decline, private action controls, group shop privacy, owner-bound pagination, and private delivery of player-specific cards and wallet balances. Force-join regression tests continue to cover the existing four-slot bounds, configuration validation, membership checking, authorization, Bot API fallback, and additive behavior.
 
-## Files changed in this follow-up
+## Modified files in this follow-up
 
-**Modified:** `bot.py` (global bot adapter plus character, inventory, gear, PvP, help, and callback repairs); `commands/battle.py` (active-PvP guard for PvE starts); `telegram_api.py` (embedded controls and safe PTB fallback); `requirements.txt` (Markdown renderer dependency); `CHANGELOG_UPGRADE.md`; `UPGRADE_REPORT.md`.
+- `bot.py` — text-first screens, Characters/navigation callback fixes, private group delivery for personal cards, owner-bound pagination, private purchase/selection receipts, techniques pagination, and help instructions.
+- `rich_messages.py` — private contextual navigation/battle controls and resilient PTB fallback keyboard merging.
+- `commands/battle.py` — text-first PvE battle card and HUD reference.
+- `commands/wallet.py` — text-first wallet card and private group delivery.
+- `test_rich_messages.py` — Rich Message, callback, privacy, and fallback regression coverage.
+- `UPGRADE_REPORT.md` and `CHANGELOG_UPGRADE.md` — this follow-up’s status, test results, scope, and compatibility notes.
 
-**New:** `rich_messages.py` (shared HTML renderer and PTB bot adapter); `test_rich_messages.py` (offline Rich Message and button regression tests).
-
-The earlier upgrade's files remain part of the project: `database.py`, `force_join.py`, `commands/clan_donation.py`, `test_force_join.py`, and `MIGRATIONS.md`. The four-slot migration is additive and inserts missing slot rows 1–4 without deleting player records. See `MIGRATIONS.md` for configuration details.
+**New source files:** None in this follow-up. The four-slot force-join system and related files were already present in the baseline.
 
 ## Repaired commands and button flows
 
-- `/characters owned` pagination and character selection callbacks.
-- Inventory (`/inventory`/bag) pagination callbacks.
-- Gear catalog pagination and `/gear` usage guidance.
-- `/battle` and `/ch bot` starts while the player has an active PvP battle.
-- `/ch` challenge creation, PvP accept, and PvP decline authorization/state checks.
-- Help-page navigation and general callback-error acknowledgement.
-- `/clan donate <amount> @member` and `/admin` force-join management remain repaired from the earlier upgrade.
+- Characters menu button and `/characters [page|owned]` roster navigation.
+- `/inventory` and bag pagination; `/gear` catalog pagination; `/techniques [page]` pagination, with callback ownership checks.
+- Private Home, Characters, Shop, and Profile navigation; private battle Attack, Moves, and Flee shortcuts.
+- Group shop purchase receipt privacy and group character selection receipt privacy.
+- `/profile`, `/wallet`, `/stats`/`/s`, `/rank`, and `/missions` privacy when invoked in a group.
+- PvP decline on legacy photo-backed challenges, PvP acceptance text-card transition, and the existing PvE/PvP guards.
+- Existing help-page navigation, command aliases, `/admin unban` instructions, and callback acknowledgement behavior.
 
-## Remaining limitations and security note
+## Compatibility and remaining limitations
 
-Live Telegram API validation, PostgreSQL migration testing, and Railway deployment validation remain outstanding. Rich Message support depends on Telegram accepting the new API method. Text cards fall back to regular PTB messages, while photo and caption flows retain conventional keyboards. The user's original cloned repository contains a tracked `.env` file. It was not read or included in the project ZIP. If it contains active credentials, rotate them and consider removing that tracked file from repository history; a future `.gitignore` rule alone does not remove it from prior commits.
+- No live Telegram Bot API request was made. Rich Message rendering, callback delivery, bot permissions, membership checks against real channels, and client-specific display remain unverified. Unsupported/rejected Rich Message calls fall back to PTB messages and inline keyboards.
+- No production PostgreSQL migration, production-data access, or Railway deployment was performed. The follow-up changes no database schema or stored player data; existing force-join setup remains additive and limited to exactly four configurable slots.
+- Telegram cannot DM a user who has not started the bot or blocked it. In that case the bot posts only a neutral instruction in the group; the private card is not disclosed there.
+- The test suite is offline and does not establish real-client visual fidelity. Existing long command content remains authored by its original handlers inside a common card frame rather than being rewritten into a separate bespoke layout for every game feature.
+- The repository's `.env` is tracked upstream. It was not read or included in the delivery ZIP. If it contains active credentials, rotate them and consider removing it from repository history.
 
-## References
+## Telegram references
 
-[1]: https://core.telegram.org/bots/api/rich-messages.md "Telegram Bot API Rich Messages"
-[2]: https://core.telegram.org/bots/api/methods/sendrichmessage.md "Telegram Bot API sendRichMessage method"
-[3]: https://core.telegram.org/bots/api/types/richmessagebutton.md "Telegram Bot API RichMessageButton type"
-[4]: https://core.telegram.org/bots/widgets "Telegram HTML Widgets"
-[5]: https://core.telegram.org/bots/api/methods/editmessagetext.md "Telegram Bot API editMessageText method"
-[6]: https://core.telegram.org/bots/api/types/widgetquery.md "Telegram Bot API WidgetQuery type"
+- [Bot API Rich Messages](https://core.telegram.org/bots/api/rich-messages.md)
+- [sendRichMessage](https://core.telegram.org/bots/api/methods/sendrichmessage.md)
+- [RichMessageButton](https://core.telegram.org/bots/api/types/richmessagebutton.md)
+- [Telegram HTML Widgets](https://core.telegram.org/bots/widgets)
+- [editMessageText](https://core.telegram.org/bots/api/methods/editmessagetext.md)
+- [WidgetQuery](https://core.telegram.org/bots/api/types/widgetquery.md)

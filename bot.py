@@ -99,24 +99,106 @@ def _safe_telegram_caption(text: str) -> str:
     return plain[:TELEGRAM_CAPTION_LIMIT - 2].rstrip() + "…"
 
 
+async def _edit_or_send_card(update, text, reply_markup=None, parse_mode="Markdown"):
+    """Prefer replacing the callback card; safely replace legacy media cards."""
+    query = getattr(update, "callback_query", None)
+    if query:
+        try:
+            return await query.edit_message_text(
+                text, reply_markup=reply_markup, parse_mode=parse_mode
+            )
+        except Exception as exc:
+            if "message is not modified" in str(exc).lower():
+                return getattr(query, "message", None)
+            logger.info("Rich card edit failed; replacing old card (%s)", type(exc).__name__)
+        message = getattr(query, "message", None)
+        if message:
+            try:
+                await query.edit_message_reply_markup(reply_markup=None)
+            except Exception:
+                pass
+            return await message.reply_text(
+                text, reply_markup=reply_markup, parse_mode=parse_mode
+            )
+    message = getattr(update, "effective_message", None)
+    if message:
+        return await message.reply_text(text, reply_markup=reply_markup, parse_mode=parse_mode)
+    return None
+
+
+async def _send_personal_card(update, context, text, reply_markup=None):
+    """Keep player-owned details out of group chats; send the card by private DM."""
+    chat = getattr(update, "effective_chat", None)
+    query = getattr(update, "callback_query", None)
+    if not chat or getattr(chat, "type", None) == "private":
+        return await _edit_or_send_card(update, text, reply_markup=reply_markup)
+
+    user = getattr(update, "effective_user", None)
+    sent = None
+    if user:
+        try:
+            sent = await context.bot.send_message(
+                chat_id=user.id, text=text, reply_markup=reply_markup, parse_mode="Markdown"
+            )
+        except Exception as exc:
+            logger.info("Could not send personal card to private chat (%s)", type(exc).__name__)
+
+    if sent:
+        notice = "🔒 Your personal screen was sent to your private chat with the bot."
+    else:
+        notice = "🔒 This screen contains personal details. Open a private chat with the bot and run this command there."
+    if query and getattr(query, "message", None):
+        if getattr(query.message, "photo", None):
+            try:
+                await query.edit_message_caption(
+                    caption=notice, parse_mode=None, reply_markup=None
+                )
+                return sent
+            except Exception:
+                try:
+                    await query.edit_message_reply_markup(reply_markup=None)
+                except Exception:
+                    pass
+                await query.message.reply_text(notice)
+                return sent
+        await _edit_or_send_card(update, notice, parse_mode=None)
+    else:
+        message = getattr(update, "effective_message", None)
+        if message:
+            await message.reply_text(notice)
+    return sent
+
+
 async def _refresh_hud(context, message_ref, player1, player2, char1, char2, turn):
-    """Replace one persistent battle photo with the current round's HUD."""
+    """Refresh a battle card with current combatants and round state."""
     if not message_ref:
         return False
+    text = (
+        f"⚔️ ROUND {int(turn)} — BATTLE HUD\n\n"
+        f"{player1.get('display_name', player1.get('name', 'Fighter'))} — "
+        f"❤️ {player1.get('hp', 0)}/{player1.get('max_hp', 0)} | "
+        f"⚡ {player1.get('cursed_energy', 0)}/{player1.get('max_cursed_energy', 0)}\n"
+        f"{player2.get('display_name', player2.get('name', 'Opponent'))} — "
+        f"❤️ {player2.get('hp', 0)}/{player2.get('max_hp', 0)} | "
+        f"⚡ {player2.get('cursed_energy', 0)}/{player2.get('max_cursed_energy', 0)}\n\n"
+        "Use /a <move> to continue or /flee to retreat."
+    )
     try:
-        image = image_gen.generate_pvp_battle_display(player1, player2, char1, char2, turn=turn)
-        await context.bot.edit_message_media(
+        await context.bot.edit_message_text(
             chat_id=message_ref['chat_id'], message_id=message_ref['message_id'],
-            media=InputMediaPhoto(
-                media=image,
-                caption=f"⚔️ ROUND {int(turn)} — HUD UPDATED\nUse /a <move> to continue or /flee to retreat.",
-            ),
-            reply_markup=None,
+            text=text, parse_mode="Markdown",
         )
         return True
     except Exception as exc:
         logger.debug('Battle HUD refresh failed: %s', exc)
-        return False
+        try:
+            await context.bot.edit_message_caption(
+                chat_id=message_ref['chat_id'], message_id=message_ref['message_id'],
+                caption=text, reply_markup=None, parse_mode="Markdown",
+            )
+            return True
+        except Exception:
+            return False
 
 
 def _character_image_source(character: dict, player: dict = None, shop: bool = False):
@@ -945,122 +1027,36 @@ async def reputation_command(update: Update, context: ContextTypes.DEFAULT_TYPE)
 
 
 async def _gear_catalog_message(update, context, text, keyboard, image_url=None):
-    """Edit the existing gear page when possible; otherwise create and remember one."""
+    """Edit or create a text-first Rich Message gear page."""
     query = getattr(update, 'callback_query', None)
+    chat = getattr(update, 'effective_chat', None)
+    if chat and getattr(chat, 'type', None) != 'private':
+        sent = await _send_personal_card(update, context, text, reply_markup=keyboard)
+        message = sent or getattr(query, 'message', None)
+        if message:
+            context.user_data['gear_message_id'] = message.message_id
+            context.user_data['gear_message_chat_id'] = message.chat_id
+        return sent
     if query:
-        message_id = query.message.message_id
-        chat_id = query.message.chat_id
-    else:
-        message_id = context.user_data.get('gear_message_id')
-        chat_id = context.user_data.get('gear_message_chat_id')
+        sent = await _edit_or_send_card(update, text, reply_markup=keyboard)
+        message = sent or query.message
+        if message:
+            context.user_data['gear_message_id'] = message.message_id
+            context.user_data['gear_message_chat_id'] = message.chat_id
+        return sent
 
-    if query:
+    message_id = context.user_data.get('gear_message_id')
+    chat_id = context.user_data.get('gear_message_chat_id')
+    if message_id and chat_id:
         try:
-            existing_photo = bool(getattr(query.message, 'photo', None))
-            if image_url and existing_photo:
-                await query.edit_message_media(
-                    media=InputMediaPhoto(
-                        media=image_url, caption=_safe_telegram_caption(text), parse_mode='Markdown'
-                    ),
-                    reply_markup=keyboard,
-                )
-            elif existing_photo:
-                await query.edit_message_caption(
-                    caption=_safe_telegram_caption(text), reply_markup=keyboard, parse_mode='Markdown'
-                )
-            else:
-                await query.edit_message_text(text, reply_markup=keyboard, parse_mode='Markdown')
-            context.user_data['gear_message_id'] = query.message.message_id
-            context.user_data['gear_message_chat_id'] = query.message.chat_id
-            return
-        except Exception as exc:
-            logger.debug('Gear page media edit failed; trying downloaded image: %s', exc)
-            if image_url and getattr(query.message, 'photo', None):
-                try:
-                    image_file = await asyncio.to_thread(_download_gear_image, image_url)
-                    image_file.name = 'gear.jpg'
-                    await query.edit_message_media(
-                        media=InputMediaPhoto(
-                            media=image_file, caption=_safe_telegram_caption(text), parse_mode='Markdown'
-                        ),
-                        reply_markup=keyboard,
-                    )
-                    context.user_data['gear_message_id'] = query.message.message_id
-                    context.user_data['gear_message_chat_id'] = query.message.chat_id
-                    return
-                except Exception:
-                    logger.warning('Gear page media replacement failed: %s', image_url, exc_info=True)
-            else:
-                try:
-                    await query.edit_message_text(text, reply_markup=keyboard, parse_mode='Markdown')
-                    context.user_data['gear_message_id'] = query.message.message_id
-                    context.user_data['gear_message_chat_id'] = query.message.chat_id
-                    return
-                except Exception:
-                    logger.warning('Gear Rich Message page edit failed; sending replacement.', exc_info=True)
-                    if query.message:
-                        await query.message.reply_text(text, reply_markup=keyboard, parse_mode='Markdown')
-                        return
-    elif message_id and chat_id:
-        try:
-            if image_url:
-                await context.bot.edit_message_media(
-                    chat_id=chat_id, message_id=message_id,
-                    media=InputMediaPhoto(
-                        media=image_url, caption=_safe_telegram_caption(text), parse_mode='Markdown'
-                    ),
-                    reply_markup=keyboard,
-                )
-                return
             await context.bot.edit_message_text(
                 chat_id=chat_id, message_id=message_id,
                 text=text, reply_markup=keyboard, parse_mode='Markdown'
             )
             return
-        except Exception:
-            if image_url:
-                try:
-                    image_file = await asyncio.to_thread(_download_gear_image, image_url)
-                    image_file.name = 'gear.jpg'
-                    await context.bot.edit_message_media(
-                        chat_id=chat_id, message_id=message_id,
-                        media=InputMediaPhoto(
-                            media=image_file, caption=_safe_telegram_caption(text), parse_mode='Markdown'
-                        ),
-                        reply_markup=keyboard,
-                    )
-                    return
-                except Exception:
-                    logger.warning('Stored gear media replacement failed: %s', image_url, exc_info=True)
-            try:
-                await context.bot.edit_message_caption(
-                    chat_id=chat_id, message_id=message_id,
-                    caption=_safe_telegram_caption(text), reply_markup=keyboard, parse_mode='Markdown'
-                )
-                return
-            except Exception:
-                logger.debug('Stored gear catalog message could not be edited; sending replacement.')
-
-    if image_url:
-        try:
-            sent = await update.effective_message.reply_photo(
-                photo=image_url, caption=_safe_telegram_caption(text),
-                reply_markup=keyboard, parse_mode='Markdown'
-            )
-        except Exception:
-            logger.warning('Configured gear image could not be sent: %s', image_url, exc_info=True)
-            try:
-                image_file = await asyncio.to_thread(_download_gear_image, image_url)
-                image_file.name = 'gear.jpg'
-                sent = await update.effective_message.reply_photo(
-                    photo=image_file, caption=_safe_telegram_caption(text),
-                    reply_markup=keyboard, parse_mode='Markdown'
-                )
-            except Exception:
-                logger.warning('Downloaded gear image fallback also failed: %s', image_url, exc_info=True)
-                sent = await update.effective_message.reply_text(text, reply_markup=keyboard, parse_mode='Markdown')
-    else:
-        sent = await update.effective_message.reply_text(text, reply_markup=keyboard, parse_mode='Markdown')
+        except Exception as exc:
+            logger.debug('Stored gear catalog edit failed (%s); sending replacement.', type(exc).__name__)
+    sent = await _edit_or_send_card(update, text, reply_markup=keyboard)
     context.user_data['gear_message_id'] = sent.message_id
     context.user_data['gear_message_chat_id'] = update.effective_chat.id
 
@@ -1087,10 +1083,10 @@ async def gear_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
             return
         nav = []
         if page > 0:
-            nav.append(InlineKeyboardButton("◀️ Prev", callback_data=f"gear_page_{page - 1}"))
+            nav.append(InlineKeyboardButton("◀️ Prev", callback_data=f"gear_page_{page - 1}_{user_id}"))
         nav.append(InlineKeyboardButton(f"{page + 1}/{total_pages}", callback_data="noop"))
         if page < total_pages - 1:
-            nav.append(InlineKeyboardButton("Next ▶️", callback_data=f"gear_page_{page + 1}"))
+            nav.append(InlineKeyboardButton("Next ▶️", callback_data=f"gear_page_{page + 1}_{user_id}"))
         catalog_text = (
             f"🗡️ **Cursed Gear Catalog** (Page {page + 1}/{total_pages})\n\n"
             f"**#{page + 1} • {name}**\n{desc}\n💰 ¥{GEAR_PRICES.get(name.lower(), 0):,}\n\n"
@@ -1478,22 +1474,11 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         [InlineKeyboardButton("⚔️ Start Battle", callback_data='start_battle')],
         [InlineKeyboardButton("📜 Missions", callback_data='missions')]
     ]
-    try:
-        awakening_image = image_gen.generate_faction_awakening(player)
-        await update.effective_message.reply_photo(
-            photo=awakening_image,
-            caption=_safe_telegram_caption(
-                welcome_text + f"\n\n✨ Your assigned faction: **{player.get('faction', 'Sorcerer')}**"
-            ),
-            reply_markup=InlineKeyboardMarkup(keyboard),
-            parse_mode='Markdown'
-        )
-    except Exception as exc:
-        logger.error("Faction awakening image failed: %s", exc)
-        await update.effective_message.reply_text(
-            welcome_text + f"\n\n✨ Your assigned faction: **{player.get('faction', 'Sorcerer')}**",
-            reply_markup=InlineKeyboardMarkup(keyboard), parse_mode='Markdown'
-        )
+    await _edit_or_send_card(
+        update,
+        welcome_text + f"\n\n✨ Your assigned faction: **{player.get('faction', 'Sorcerer')}**",
+        reply_markup=InlineKeyboardMarkup(keyboard),
+    )
 
 
 async def listplayers_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1629,16 +1614,7 @@ async def profile_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     except Exception as exc:
         logger.warning("Expansion profile unavailable: %s", exc)
 
-    if character:
-        try:
-            char_image = _character_image_source(character, player)
-            await update.effective_message.reply_photo(
-                photo=char_image, caption=_safe_telegram_caption(profile_text), parse_mode='Markdown'
-            )
-            return
-        except Exception as e:
-            logger.error(f"Error generating character image: {e}")
-    await update.effective_message.reply_text(profile_text, parse_mode='Markdown')
+    await _send_personal_card(update, context, profile_text)
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -1712,14 +1688,7 @@ async def characters_command(update: Update, context: ContextTypes.DEFAULT_TYPE)
     page = max(0, min(page, len(characters) - 1))
     text, keyboard, char = _build_char_page(characters, page, player, filter_mode)
 
-    try:
-        img = _character_image_source(char, player or {}, shop=True)
-        await update.effective_message.reply_photo(
-            photo=img, caption=_safe_telegram_caption(text), reply_markup=keyboard, parse_mode='Markdown'
-        )
-    except Exception as e:
-        logger.error(f"Character image error: {e}")
-        await update.effective_message.reply_text(text, reply_markup=keyboard, parse_mode='Markdown')
+    await _send_personal_card(update, context, text, reply_markup=keyboard)
 
 
 async def characters_page_callback(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -1744,18 +1713,7 @@ async def characters_page_callback(update: Update, context: ContextTypes.DEFAULT
     context.user_data['characters_filter_mode'] = filter_mode
     text, keyboard, char = _build_char_page(characters, page, player, filter_mode)
 
-    try:
-        img = _character_image_source(char, player or {}, shop=True)
-        await query.edit_message_media(
-            media=InputMediaPhoto(media=img, caption=_safe_telegram_caption(text), parse_mode='Markdown'),
-            reply_markup=keyboard
-        )
-    except Exception as e:
-        logger.error(f"Character page image error: {e}")
-        try:
-            await query.edit_message_caption(caption=_safe_telegram_caption(text), reply_markup=keyboard, parse_mode='Markdown')
-        except Exception:
-            await query.edit_message_text(text, reply_markup=keyboard, parse_mode='Markdown')
+    await _send_personal_card(update, context, text, reply_markup=keyboard)
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -2690,16 +2648,7 @@ async def ch_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         InlineKeyboardButton("❌ Decline", callback_data=f"pvp_decline_{user.id}_{target['user_id']}"),
     ]])
 
-    try:
-        battle_image = image_gen.generate_pvp_battle_display(
-            challenger, opponent, challenger_char, opponent_char, turn=1
-        )
-        await update.effective_message.reply_photo(
-            photo=battle_image, caption=_safe_telegram_caption(text), reply_markup=keyboard, parse_mode='Markdown'
-        )
-    except Exception as e:
-        logger.error(f"Battle image error: {e}")
-        await update.effective_message.reply_text(text, reply_markup=keyboard, parse_mode='Markdown')
+    await update.effective_message.reply_text(text, reply_markup=keyboard, parse_mode='Markdown')
 
 
 def _bot_wave_count(args) -> int:
@@ -2826,16 +2775,11 @@ async def pvp_bot_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"📋 /a — See all moves | 💨 /flee — Escape"
     )
 
-    try:
-        img = image_gen.generate_pvp_battle_display(player, bot_player, player_char, bot_char, turn=1)
-        sent = await update.effective_message.reply_photo(photo=img, caption=_safe_telegram_caption(text), parse_mode='Markdown')
-        context.user_data['bot_battle']['hud_message'] = {
-            'chat_id': update.effective_chat.id,
-            'message_id': sent.message_id,
-        }
-    except Exception as e:
-        logger.error(f"Bot battle image error: {e}")
-        await update.effective_message.reply_text(text, parse_mode='Markdown')
+    sent = await update.effective_message.reply_text(text, parse_mode='Markdown')
+    context.user_data['bot_battle']['hud_message'] = {
+        'chat_id': update.effective_chat.id,
+        'message_id': sent.message_id,
+    }
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -3134,20 +3078,17 @@ async def inventory_command(update: Update, context: ContextTypes.DEFAULT_TYPE, 
 
     nav = []
     if page > 0:
-        nav.append(InlineKeyboardButton("◀️ Prev", callback_data=f"inv_page_{page - 1}"))
+        nav.append(InlineKeyboardButton("◀️ Prev", callback_data=f"inv_page_{page - 1}_{user.id}"))
     nav.append(InlineKeyboardButton(f"{page+1}/{total_pages}", callback_data="noop"))
     if page < total_pages - 1:
-        nav.append(InlineKeyboardButton("Next ▶️", callback_data=f"inv_page_{page + 1}"))
+        nav.append(InlineKeyboardButton("Next ▶️", callback_data=f"inv_page_{page + 1}_{user.id}"))
 
     keyboard = InlineKeyboardMarkup([nav]) if nav else None
     query = update.callback_query if edit_from_callback else None
     if query:
-        try:
-            await query.edit_message_text(text, reply_markup=keyboard, parse_mode='Markdown')
-            return
-        except Exception as exc:
-            logger.info("Inventory card edit failed; sending replacement (%s)", type(exc).__name__)
-    await update.effective_message.reply_text(text, reply_markup=keyboard, parse_mode='Markdown')
+        await _send_personal_card(update, context, text, reply_markup=keyboard)
+        return
+    await _send_personal_card(update, context, text, reply_markup=keyboard)
 
 
 async def equip_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -3588,23 +3529,30 @@ async def techniques_command(update: Update, context: ContextTypes.DEFAULT_TYPE)
             else:
                 lines.append(f"{i}. **{tech_name}**")
     else:
-        await update.effective_message.reply_text(
+        await _send_personal_card(update, context,
             "🔮 **No Techniques Learned**\n\n"
             "Buy technique scrolls from /shop then use /learn to unlock them!\n"
-            "Your character's numbered attacks (/a 1, /a 2, /a 3) are always available.",
-            parse_mode='Markdown'
+            "Your character's numbered attacks (/a 1, /a 2, /a 3) are always available."
         )
         return
 
-    page = 0
+    page = int(context.args[0]) - 1 if context.args and context.args[0].isdigit() else 0
     per_page = 5
     total_pages = max(1, (len(lines) + per_page - 1) // per_page)
+    page = max(0, min(page, total_pages - 1))
     chunk = lines[page * per_page:(page + 1) * per_page]
-    text = f"🔮 **Your Techniques** ({len(player['techniques'])} learned)\n{'━'*24}\n\n"
+    text = f"🔮 **Your Techniques** ({len(player['techniques'])} learned) — Page {page + 1}/{total_pages}\n{'━'*24}\n\n"
     text += "\n\n".join(chunk)
     text += f"\n\n{'━'*24}\nUse `/a [name]` in battle to use these."
 
-    await update.effective_message.reply_text(text, parse_mode='Markdown')
+    nav = []
+    if page > 0:
+        nav.append(InlineKeyboardButton("◀️ Prev", callback_data=f"tech_page_{page - 1}_{user.id}"))
+    nav.append(InlineKeyboardButton(f"{page + 1}/{total_pages}", callback_data="noop"))
+    if page < total_pages - 1:
+        nav.append(InlineKeyboardButton("Next ▶️", callback_data=f"tech_page_{page + 1}_{user.id}"))
+    markup = InlineKeyboardMarkup([nav])
+    await _send_personal_card(update, context, text, reply_markup=markup)
 
 
 # ═══════════════════════════════════════════════════════════════
@@ -3880,7 +3828,7 @@ async def stats_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         await update.effective_message.reply_text("❌ Use /start first!")
         return
     char = db.get_character(player['character_id']) if player['character_id'] else None
-    await update.effective_message.reply_text(
+    await _send_personal_card(update, context,
         f"⚔️ **Combat Stats — {player['display_name']}**\n{'━' * 24}\n"
         f"🎭 Character: {char['name'] if char else 'None'}\n"
         f"🏅 Rank: {player['rank']} | ⭐ Lv.{player['level']}/{MAX_LEVEL}\n{'━' * 24}\n"
@@ -3889,8 +3837,7 @@ async def stats_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         f"⚔️ Attack:  {player['attack']}\n"
         f"🛡️ Defense: {player['defense']}\n"
         f"💨 Speed:   {player['speed']}\n{'━' * 24}\n"
-        f"🏆 Wins: {player['wins']}  💀 Losses: {player['losses']}  📊 WR: {player['win_rate']}%",
-        parse_mode='Markdown'
+        f"🏆 Wins: {player['wins']}  💀 Losses: {player['losses']}  📊 WR: {player['win_rate']}%"
     )
 
 
@@ -3928,7 +3875,7 @@ async def rank_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
                  f"⭐ Level {req['level']}: {lv_ok}\n"
                  f"🏆 {req['wins']} Wins: {win_ok}\n"
                  f"💴 ¥{format_yen(req['yen'])}: {yen_ok}")
-    await update.effective_message.reply_text(text, parse_mode='Markdown')
+    await _send_personal_card(update, context, text)
 
 
 async def missions_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -3940,7 +3887,7 @@ async def missions_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         text += (f"{status} **{m['name']}**\n"
                  f"📖 {m['description']}\n"
                  f"💰 ¥{format_yen(m['reward_yen'])} | ⭐ {m['reward_xp']} XP\n\n")
-    await update.effective_message.reply_text(text, parse_mode='Markdown')
+    await _send_personal_card(update, context, text)
 
 
 async def leaderboard_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
@@ -3990,7 +3937,7 @@ HELP_PAGES = [
         "`/p` or `/profile` — View full profile\n"
         "`/s` or `/stats` — Quick combat stats\n"
         "`/wallet` — View your yen balance\n"
-        "`/characters [page]` — Browse & choose fighter\n"
+        "`/characters [page|owned]` — Browse or filter fighters\n"
         "`/rank` — Your rank & requirements\n"
         "`/leaderboard` — Top sorcerers\n"
         "`/missions` — Daily quests\n"
@@ -4022,8 +3969,8 @@ HELP_PAGES = [
     (
         "🌀 **JJK Bot Commands** (3/5)\n\n"
         "**🎒 Inventory & Skills**\n"
-        "`/bag` or `/inventory` — View your items\n"
-        "`/techniques` — View learned techniques\n"
+        "`/bag`, `/inventory`, or `/inv` — View your items\n"
+        "`/techniques [page]` — View learned techniques\n"
         "`/equip [item]` — Equip a weapon/armor\n"
         "`/unequip [name]` or `/unequip all` — Remove gear, character, domain, cosmetic, innate skill, technique, or move\n"
         "`/unequip skill <name>` / `/unequip technique <name>` — Remove a named skill (use `/technique awaken <name>` to restore innate skills)\n"
@@ -4063,12 +4010,12 @@ HELP_PAGES = [
         "`/shikigami` or `/shikigami status` — View your Ten Shadows registry and active state\n"
         "`/shikigami summon <name>` — Tame and activate a shikigami\n"
         "`/shikigami dismiss <name>` / `/shikigami train <name>` — Manage its active state and mastery\n"
-        "`/materials` — View crafting materials\n"
+        "`/materials` or `/mats` — View crafting materials\n"
         "`/craft [recipe]` — Craft a usable item from saved materials\n"
         "`/enchant <gear> <element>` — Enchant owned gear\n"
         "`/achievements` `/titles` — Collection rewards\n\n"
         "**🌍 World Content**\n"
-        "`/raid` `/event` `/story` `/npc` `/quests`\n"
+        "`/raid` `/event` `/story` `/npc` `/quests` (`/extendedmissions`)\n"
         "`/clan` — View/manage your clan\n"
         "`/clan rename <name>` — Leader-only clan rename\n"
         "`/clan transfer @member` — Transfer clan ownership to a member\n"
@@ -4302,7 +4249,7 @@ async def _show_admin_commands(update: Update, context: ContextTypes.DEFAULT_TYP
         "/admin endbattle — End all active battles\n"
         "/admin transferprogress @from @to — Move progression between accounts\n"
         "/adminban @user [reason] — Ban a player\n"
-        "/adminunban @user — Unban a player\n"
+        "/admin unban @user — Unban a player\n"
         "/admin forcejoin — Manage the four force-join slots"
     )
     keyboard = InlineKeyboardMarkup([[InlineKeyboardButton("◀️ Admin Dashboard", callback_data='admin:dashboard')]])
@@ -5325,14 +5272,49 @@ async def _dispatch_button_callback(update: Update, context: ContextTypes.DEFAUL
     if data == 'noop' or data == 'chars_noop':
         await query.answer()
         return
+    elif data.startswith('nav:'):
+        if not query.message or getattr(query.message.chat, 'type', None) != 'private':
+            await query.answer("Open a private chat with the bot to use personal navigation.", show_alert=True)
+            return
+        await query.answer()
+        context.args = []
+        destination = data.split(':', 1)[1]
+        if destination == 'home':
+            await start_command(update, context)
+        elif destination == 'characters':
+            await characters_command(update, context)
+        elif destination == 'shop':
+            await shop_command(update, context)
+        elif destination == 'profile':
+            await profile_command(update, context)
+        else:
+            await query.answer("That screen is unavailable.", show_alert=True)
+    elif data.startswith('battle:'):
+        if not query.message or getattr(query.message.chat, 'type', None) != 'private':
+            await query.answer("Battle quick actions are available in your private chat.", show_alert=True)
+            return
+        await query.answer()
+        action = data.split(':', 1)[1]
+        if action == 'attack':
+            context.args = ['attack']
+            await attack_command(update, context)
+        elif action == 'moves':
+            context.args = []
+            await attack_command(update, context)
+        elif action == 'flee':
+            context.args = []
+            await flee_command(update, context)
     elif data == 'choose_char':
         await query.answer()
+        context.args = []
         await characters_command(update, context)
     elif data == 'start_battle':
         await query.answer()
+        context.args = []
         await battle_command(update, context)
     elif data == 'missions':
         await query.answer()
+        context.args = []
         await missions_command(update, context)
     elif data.startswith('chars_page_'):
         # characters_page_callback calls its own query.answer()
@@ -5380,15 +5362,34 @@ async def _dispatch_button_callback(update: Update, context: ContextTypes.DEFAUL
         context.args = [str(page + 1)]
         await shop_command(update, context)
     elif data.startswith('inv_page_'):
+        parts = data.split('_')
+        owner_id = int(parts[3]) if len(parts) > 3 and parts[3].isdigit() else None
+        if owner_id != query.from_user.id:
+            await query.answer("This inventory page belongs to another player. Use /inventory to open yours.", show_alert=True)
+            return
         await query.answer()
-        page = int(data.split('_')[2])
+        page = int(parts[2])
         context.args = [str(page + 1)]
         await inventory_command(update, context, edit_from_callback=True)
     elif data.startswith('gear_page_'):
+        parts = data.split('_')
+        owner_id = int(parts[3]) if len(parts) > 3 and parts[3].isdigit() else None
+        if owner_id != query.from_user.id:
+            await query.answer("This gear page belongs to another player. Use /gear to open yours.", show_alert=True)
+            return
         await query.answer()
-        page = int(data.split('_')[2])
+        page = int(parts[2])
         context.args = [str(page + 1)]
         await gear_command(update, context)
+    elif data.startswith('tech_page_'):
+        parts = data.split('_')
+        owner_id = int(parts[3]) if len(parts) > 3 and parts[3].isdigit() else None
+        if owner_id != query.from_user.id:
+            await query.answer("This techniques page belongs to another player. Use /techniques to open yours.", show_alert=True)
+            return
+        await query.answer()
+        context.args = [str(int(parts[2]) + 1)]
+        await techniques_command(update, context)
     else:
         await query.answer()
 
@@ -5436,8 +5437,6 @@ async def select_character(update: Update, context: ContextTypes.DEFAULT_TYPE, c
             reapply_artifacts(user.id)
     except Exception as exc:
         logger.warning("Character selected but stat synchronization failed (%s)", type(exc).__name__)
-    await query.answer("Equipped" if result.get("owned") else "Purchased permanently")
-
     attacks = _non_domain_attacks(character)
     atk_list = "\n".join(f"  {a['num']}. {a['name']}" for a in attacks)
 
@@ -5452,13 +5451,16 @@ async def select_character(update: Update, context: ContextTypes.DEFAULT_TYPE, c
         f"🎒 It is now in your permanent Character Inventory."
     )
 
-    try:
-        await query.edit_message_caption(caption=_safe_telegram_caption(caption), parse_mode='Markdown', reply_markup=None)
-    except Exception:
-        await query.edit_message_text(
-            f"✅ **{character['name']}** selected! Use /p to see your stats.",
-            parse_mode='Markdown'
-        )
+    chat = getattr(getattr(query, "message", None), "chat", None)
+    if chat and getattr(chat, "type", None) != "private":
+        try:
+            await context.bot.send_message(chat_id=user.id, text=caption, parse_mode="Markdown")
+        except Exception as exc:
+            logger.info("Could not DM character-selection receipt (%s)", type(exc).__name__)
+        await query.answer("Character updated. Open the bot privately for your details.")
+        return
+    await query.answer("Equipped" if result.get("owned") else "Purchased permanently")
+    await _edit_or_send_card(update, caption)
 
 
 async def handle_purchase(update: Update, context: ContextTypes.DEFAULT_TYPE, item_id: int):
@@ -5480,23 +5482,27 @@ async def handle_purchase(update: Update, context: ContextTypes.DEFAULT_TYPE, it
             await query.answer("❌ Purchase failed.", show_alert=True)
         return
     item = result["item"]
-    await query.answer()
     text = (
         f"✅ **Purchased!**\n\n"
         f"🎒 *{item['name']}* added to your bag!\n"
         f"💡 {item.get('use_description', item['description'])}\n\n"
         f"💰 Remaining: ¥{format_yen(result['remaining'])}"
     )
-    try:
-        await query.edit_message_media(
-            media=InputMediaPhoto(
-                media=image_gen.generate_elixir_image(item, player=player, quantity=1),
-                caption=_safe_telegram_caption(text), parse_mode='Markdown'
-            ),
-            reply_markup=None
-        )
-    except Exception:
-        await query.edit_message_text(text, parse_mode='Markdown')
+    chat = getattr(getattr(query, "message", None), "chat", None)
+    if chat and getattr(chat, "type", None) != "private":
+        # A group catalog is shared. Never replace it with one buyer's balance
+        # or remove the Buy controls other players still need.
+        try:
+            await context.bot.send_message(chat_id=user.id, text=text, parse_mode="Markdown")
+        except Exception as exc:
+            logger.info("Could not DM shop receipt to buyer (%s)", type(exc).__name__)
+        try:
+            await query.answer("Purchase complete. Check your private chat or /wallet.")
+        except Exception:
+            pass
+        return
+    await query.answer()
+    await _edit_or_send_card(update, text)
 
 
 async def handle_pvp_accept(update: Update, context: ContextTypes.DEFAULT_TYPE,
@@ -5522,7 +5528,7 @@ async def handle_pvp_accept(update: Update, context: ContextTypes.DEFAULT_TYPE,
 
     if not challenger or not opponent:
         await query.answer()
-        await query.edit_message_text("❌ One of the players is not registered!")
+        await _edit_or_send_card(update, "❌ One of the players is not registered!", parse_mode=None)
         return
 
     c_char = db.get_character(challenger['character_id']) if challenger['character_id'] else None
@@ -5530,7 +5536,7 @@ async def handle_pvp_accept(update: Update, context: ContextTypes.DEFAULT_TYPE,
 
     if not c_char or not o_char:
         await query.answer()
-        await query.edit_message_text("❌ Both players need a character!")
+        await _edit_or_send_card(update, "❌ Both players need a character!", parse_mode=None)
         return
 
     await query.answer()
@@ -5572,21 +5578,10 @@ async def handle_pvp_accept(update: Update, context: ContextTypes.DEFAULT_TYPE,
         f"⚔️ `/a <move or number>` — lock in your attack"
     )
 
-    try:
-        img = image_gen.generate_pvp_battle_display(challenger, opponent, c_char, o_char, turn=1)
-        await query.edit_message_media(
-            media=InputMediaPhoto(media=img, caption=_safe_telegram_caption(battle_text), parse_mode='Markdown'),
-            reply_markup=None
-        )
-        PVP_HUD_MESSAGES[battle_id] = {
-            'chat_id': chat.id,
-            'message_id': query.message.message_id,
-        }
-    except Exception:
-        try:
-            await query.edit_message_caption(caption=_safe_telegram_caption(battle_text), parse_mode='Markdown', reply_markup=None)
-        except Exception:
-            await query.edit_message_text(battle_text, parse_mode='Markdown')
+    sent = await _edit_or_send_card(update, battle_text)
+    message_id = getattr(sent, "message_id", None) or getattr(query.message, "message_id", None)
+    if message_id:
+        PVP_HUD_MESSAGES[battle_id] = {'chat_id': chat.id, 'message_id': message_id}
 
 
 async def handle_pvp_decline(update: Update, context: ContextTypes.DEFAULT_TYPE,
@@ -5599,10 +5594,16 @@ async def handle_pvp_decline(update: Update, context: ContextTypes.DEFAULT_TYPE,
         await query.answer("❌ This challenge isn't for you!", show_alert=True)
         return
     await query.answer()
-    await query.edit_message_text(
-        "❌ **Challenge Declined**\n\nThe opponent chose not to fight...",
-        parse_mode='Markdown'
-    )
+    text = "❌ **Challenge Declined**\n\nThe opponent chose not to fight..."
+    if getattr(getattr(query, "message", None), "photo", None):
+        try:
+            await query.edit_message_caption(
+                caption=_safe_telegram_caption(text), parse_mode="Markdown", reply_markup=None
+            )
+            return
+        except Exception:
+            pass
+    await _edit_or_send_card(update, text)
 
 
 # ═══════════════════════════════════════════════════════════════

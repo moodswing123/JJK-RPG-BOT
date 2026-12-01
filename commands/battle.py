@@ -97,23 +97,11 @@ def build_battle_commands(db, game, format_yen, image_gen=None):
             f"{atk_hint}\n\n"
             "📋 /a — See all moves | 💨 /flee — Escape"
         )
-        if image_gen:
-            try:
-                battle_image = image_gen.generate_pvp_battle_display(
-                    player, spirit,
-                    char, {'name': spirit['name'], 'grade': spirit['grade']}, turn=1
-                )
-                sent = await update.effective_message.reply_photo(
-                    photo=battle_image, caption=text, parse_mode="Markdown"
-                )
-                context.user_data['pve_battle']['hud_message'] = {
-                    'chat_id': update.effective_chat.id,
-                    'message_id': sent.message_id,
-                }
-                return
-            except Exception:
-                pass
-        await update.effective_message.reply_text(text, parse_mode="Markdown")
+        sent = await update.effective_message.reply_text(text, parse_mode="Markdown")
+        context.user_data['pve_battle']['hud_message'] = {
+            'chat_id': update.effective_chat.id,
+            'message_id': sent.message_id,
+        }
 
     async def flee_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         user = update.effective_user
