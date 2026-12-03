@@ -13,7 +13,8 @@ from typing import Optional, Dict, List, Any
 from config import (
     POSTGRES_URL, LEVEL_GAIN_ATK, LEVEL_GAIN_DEF,
     LEVEL_GAIN_SPD, LEVEL_GAIN_HP, LEVEL_GAIN_CE, MAX_LEVEL,
-    STAT_CAPS, xp_required_for_level
+    STAT_CAPS, xp_required_for_level, OWNER_ID, ROSTER_MOVE_DAMAGE_BOOST,
+    DOMAIN_UNLOCK_WINS, DOMAIN_REFINEMENT_WINS
 )
 
 
@@ -1081,7 +1082,8 @@ class Database:
                         move_num = int(move.get('num', index + 1))
                     except (TypeError, ValueError, OverflowError):
                         move_num = index + 1
-                    multiplier = scales[move_num - 1] if 1 <= move_num <= len(scales) else 1.5
+                    base_multiplier = scales[move_num - 1] if 1 <= move_num <= len(scales) else 1.5
+                    multiplier = min(3.0, round(base_multiplier * ROSTER_MOVE_DAMAGE_BOOST, 2))
                     try:
                         ce_cost = max(0, min(1500, int(move.get('ce_cost', 0) or 0)))
                     except (TypeError, ValueError, OverflowError):
@@ -1732,11 +1734,11 @@ class Database:
         """Record a gameplay win and advance Domain progression.
 
         Domain progression is intentionally long-term:
-        - Before a domain exists: every win advances the 500-win unlock track.
-        - At 500 wins, an eligible player receives Refinement 1 and the domain
+        - Before a domain exists: every win advances the unlock track.
+        - At the configured win threshold, an eligible player receives Refinement 1 and the domain
           unlocks automatically.
-        - Every additional 500 wins grants +1 Refinement.
-        - Mastery shows progress through the current 500-win cycle (0-100).
+        - Every additional configured refinement cycle grants +1 Refinement.
+        - Mastery shows progress through the current refinement cycle (0-100).
 
         ``domain_eligible`` is supplied by the expansion system so this DB
         layer does not need to know how innate techniques are represented.
@@ -1756,8 +1758,8 @@ class Database:
                 (user_id,)
             ).fetchone()
 
-            # First refinement automatically unlocks the domain at 500 wins.
-            if not domain and domain_eligible and total_wins >= 500:
+            # First refinement automatically unlocks the domain at the shared threshold.
+            if not domain and domain_eligible and total_wins >= DOMAIN_UNLOCK_WINS:
                 name = domain_name or "Domain Expansion"
                 power = int(domain_power or 100)
                 conn.execute(
@@ -1773,8 +1775,8 @@ class Database:
                 current_refinement = int(domain.get('refinement') or 0)
 
                 # A legacy/placeholder domain with refinement 0 becomes a real
-                # domain once the player reaches the first 500-win milestone.
-                if current_refinement <= 0 and domain_eligible and total_wins >= 500:
+                # domain once the player reaches the first unlock milestone.
+                if current_refinement <= 0 and domain_eligible and total_wins >= DOMAIN_UNLOCK_WINS:
                     wins_at_unlock = total_wins
                     current_refinement = 1
                     conn.execute(
@@ -1783,8 +1785,8 @@ class Database:
                     )
                 elif current_refinement > 0 and wins_at_unlock > 0:
                     wins_since_unlock = max(0, total_wins - wins_at_unlock)
-                    refinement = 1 + (wins_since_unlock // 500)
-                    mastery = (wins_since_unlock % 500) // 5
+                    refinement = 1 + (wins_since_unlock // DOMAIN_REFINEMENT_WINS)
+                    mastery = (wins_since_unlock % DOMAIN_REFINEMENT_WINS) // 5
                     old_refinement = current_refinement
                     current_power = int(domain.get('power') or 100)
                     power = current_power + max(0, refinement - old_refinement) * 50
@@ -2106,6 +2108,43 @@ class Database:
                 (user_id, domain_name, power, datetime.now().isoformat(), wins)
             ).fetchone()
             return row['id']
+
+    def ensure_owner_domain(self, user_id: int) -> bool:
+        """Ensure the configured bot owner has one equipped domain, free.
+
+        This is intentionally owner-only and idempotent. Existing domain name,
+        power, refinement, and unlock-win metadata are preserved; no wins or
+        battle milestones are credited. A missing owner configuration or
+        player row fails closed.
+        """
+        try:
+            configured_owner = int(OWNER_ID or 0)
+            requested_user = int(user_id)
+        except (TypeError, ValueError, OverflowError):
+            return False
+        if configured_owner <= 0 or requested_user != configured_owner:
+            return False
+        with self._conn() as conn:
+            player = conn.execute(
+                "SELECT wins FROM players WHERE user_id=%s FOR UPDATE", (requested_user,)
+            ).fetchone()
+            if not player:
+                return False
+            domain = conn.execute(
+                "SELECT id FROM user_domains WHERE user_id=%s ORDER BY id DESC LIMIT 1 FOR UPDATE",
+                (requested_user,),
+            ).fetchone()
+            if domain:
+                conn.execute("UPDATE user_domains SET equipped=0 WHERE user_id=%s", (requested_user,))
+                conn.execute("UPDATE user_domains SET equipped=1 WHERE id=%s", (domain['id'],))
+                return True
+            conn.execute(
+                """INSERT INTO user_domains
+                   (user_id,domain_name,power,equipped,created_at,refinement,mastery,wins_at_unlock)
+                   VALUES (%s,%s,100,1,%s,1,0,%s)""",
+                (requested_user, "Bot Owner's Domain", datetime.now().isoformat(), int(player['wins'] or 0)),
+            )
+            return True
 
     def get_user_domain(self, user_id: int) -> Optional[Dict]:
         with self._conn() as conn:

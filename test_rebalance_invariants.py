@@ -7,6 +7,8 @@ import os
 import random
 import unittest
 from contextlib import contextmanager
+from datetime import datetime
+from typing import Optional
 from pathlib import Path
 from unittest.mock import patch
 
@@ -17,7 +19,10 @@ from config import (  # noqa: E402
     SUNSHINE_PEAK_MULTIPLIER, SUNSHINE_EXHAUSTION_MULTIPLIER,
     TACTICAL_GUARD_DAMAGE_RATIO, TACTICAL_DOMAIN_GUARD_RATIO,
     TACTICAL_DODGE_BASE_CHANCE, TACTICAL_DODGE_MAX_CHANCE,
-    DOMAIN_MIN_LEVEL,
+    DOMAIN_MIN_LEVEL, DOMAIN_UNLOCK_WINS, DOMAIN_REFINEMENT_WINS,
+    DOMAIN_MIN_PVP_WINS, DOMAIN_MIN_COMBO_MILESTONES,
+    DOMAIN_MIN_PERFECT_MOMENTS, ROSTER_MOVE_DAMAGE_BOOST,
+    BOT_FIGHT_PLAYER_DAMAGE_MULTIPLIER,
 )
 ROOT = Path(__file__).parent
 
@@ -81,7 +86,8 @@ def _extract_database_method(method_name, namespace):
 
 
 _safe_bonus = _extract_database_method('_safe_bonus', {})
-_roster_migration = _extract_database_method('_migrate_roster_move_balance', {'json': json})
+_roster_migration = _extract_database_method('_migrate_roster_move_balance', {
+    'json': json, 'ROSTER_MOVE_DAMAGE_BOOST': ROSTER_MOVE_DAMAGE_BOOST})
 _update_player_stat = _extract_database_method(
     'update_player_stat', {'json': json, 'STAT_CAPS': STAT_CAPS})
 _add_xp = _extract_database_method('add_xp', {
@@ -89,6 +95,11 @@ _add_xp = _extract_database_method('add_xp', {
     'LEVEL_GAIN_ATK': 3, 'LEVEL_GAIN_DEF': 2, 'LEVEL_GAIN_SPD': 1,
     'LEVEL_GAIN_HP': 8, 'LEVEL_GAIN_CE': 4,
     'xp_required_for_level': xp_required_for_level,
+})
+_add_win = _extract_database_method('add_win', {
+    'datetime': datetime, 'Optional': Optional,
+    'DOMAIN_UNLOCK_WINS': DOMAIN_UNLOCK_WINS,
+    'DOMAIN_REFINEMENT_WINS': DOMAIN_REFINEMENT_WINS,
 })
 
 
@@ -118,6 +129,65 @@ class _ProgressionHarness(_MutationHarness):
                     return inner
             yield Cursor()
         return transaction()
+
+
+class _OwnerDomainHarness:
+    def __init__(self, wins=0, domain=None, player_exists=True):
+        self.wins = wins
+        self.domain = domain
+        self.player_exists = player_exists
+        self.insert_params = []
+        self.statements = []
+
+    @contextmanager
+    def _conn(self):
+        harness = self
+
+        class Cursor:
+            def execute(inner, sql, params=None):
+                harness.statements.append((sql, params))
+                if sql.startswith('SELECT wins FROM players'):
+                    return _Cursor(row={'wins': harness.wins} if harness.player_exists else None)
+                if sql.startswith('SELECT id FROM user_domains'):
+                    return _Cursor(row={'id': harness.domain['id']} if harness.domain else None)
+                if sql.startswith('INSERT INTO user_domains'):
+                    harness.insert_params.append(params)
+                    harness.domain = {'id': 9, 'domain_name': params[1], 'power': 100}
+                return inner
+
+        yield Cursor()
+
+
+class _DomainWinHarness:
+    def __init__(self, wins=0, domain=None):
+        self.wins = wins
+        self.domain = domain
+
+    @contextmanager
+    def _conn(self):
+        harness = self
+
+        class Cursor:
+            def execute(inner, sql, params=None):
+                if sql.startswith('UPDATE players SET wins=wins+1'):
+                    harness.wins += 1
+                    return _Cursor(row={'wins': harness.wins})
+                if sql.startswith('SELECT id, domain_name, power, refinement'):
+                    return _Cursor(row=dict(harness.domain) if harness.domain else None)
+                if sql.startswith('INSERT INTO user_domains'):
+                    user_id, name, power, created_at, wins = params
+                    harness.domain = {
+                        'id': 1, 'user_id': user_id, 'domain_name': name,
+                        'power': power, 'refinement': 1, 'mastery': 0,
+                        'wins_at_unlock': wins,
+                    }
+                elif sql.startswith('UPDATE user_domains SET refinement=1'):
+                    harness.domain.update(refinement=1, mastery=0, wins_at_unlock=params[0])
+                elif sql.startswith('UPDATE user_domains SET refinement='):
+                    harness.domain.update(refinement=params[0], mastery=params[1], power=params[2])
+                return inner
+
+        yield Cursor()
 
 
 def _extract_function(path, function_name, namespace):
@@ -299,7 +369,7 @@ class RebalanceInvariantTests(unittest.TestCase):
             self.assertTrue(moves)
             for move in moves:
                 self.assertGreaterEqual(move['dmg_mult'], .8)
-                self.assertLessEqual(move['dmg_mult'], 2.8)
+                self.assertLessEqual(move['dmg_mult'], 3.0)
                 self.assertNotIn('instant_defeat', move)
                 self.assertNotIn('damage_override', move)
                 self.assertNotIn('damage_min', move)
@@ -307,6 +377,10 @@ class RebalanceInvariantTests(unittest.TestCase):
                 self.assertNotIn('INSTANT DEFEAT', move['description'])
         self.assertEqual(harness.connection.moves[1][2]['name'], 'Focused Follow-Up')
         self.assertIn('rounds 4–5', harness.connection.moves[25][2]['description'])
+        self.assertEqual(harness.connection.moves[1][0]['dmg_mult'], 1.67)
+        self.assertLessEqual(max(
+            move['dmg_mult'] for moves in harness.connection.moves.values() for move in moves
+        ), 3.0)
 
     def test_guard_and_domain_counterplay_are_not_invulnerable(self):
         namespace = {
@@ -333,14 +407,91 @@ class RebalanceInvariantTests(unittest.TestCase):
         self.assertEqual(dodged, 0)
 
     def test_domain_gate_is_level_and_milestone_limited(self):
-        namespace = {'DOMAIN_MIN_LEVEL': DOMAIN_MIN_LEVEL}
+        namespace = {
+            'DOMAIN_MIN_LEVEL': DOMAIN_MIN_LEVEL,
+            'DOMAIN_UNLOCK_WINS': DOMAIN_UNLOCK_WINS,
+            'DOMAIN_MIN_PVP_WINS': DOMAIN_MIN_PVP_WINS,
+            'DOMAIN_MIN_COMBO_MILESTONES': DOMAIN_MIN_COMBO_MILESTONES,
+            'DOMAIN_MIN_PERFECT_MOMENTS': DOMAIN_MIN_PERFECT_MOMENTS,
+            'OWNER_ID': 987654321,
+        }
         gate = _extract_function(ROOT / 'bot.py', '_domain_gate', namespace)
-        player = {'level': 89, 'wins': 1000, 'pvp_wins': 200,
+        player = {'user_id': 7, 'level': 79, 'wins': 1000, 'pvp_wins': 200,
                   'combo_milestones': 30, 'perfect_moments': 20}
         self.assertFalse(gate(player)[0])
-        player.update(level=100, wins=500, pvp_wins=100,
-                      combo_milestones=25, perfect_moments=10)
+        player.update(level=DOMAIN_MIN_LEVEL, wins=DOMAIN_UNLOCK_WINS,
+                      pvp_wins=DOMAIN_MIN_PVP_WINS,
+                      combo_milestones=DOMAIN_MIN_COMBO_MILESTONES,
+                      perfect_moments=DOMAIN_MIN_PERFECT_MOMENTS)
         self.assertTrue(gate(player)[0])
+        player['wins'] -= 1
+        self.assertIn('1 more wins', gate(player)[1])
+        for field, threshold in (
+            ('level', DOMAIN_MIN_LEVEL), ('pvp_wins', DOMAIN_MIN_PVP_WINS),
+            ('combo_milestones', DOMAIN_MIN_COMBO_MILESTONES),
+            ('perfect_moments', DOMAIN_MIN_PERFECT_MOMENTS),
+        ):
+            below = dict(player)
+            below.update(wins=DOMAIN_UNLOCK_WINS, **{field: threshold - 1})
+            self.assertFalse(gate(below)[0], f'{field} should gate at threshold minus one')
+        self.assertTrue(gate({'user_id': namespace['OWNER_ID'], 'level': 1})[0])
+
+    def test_bot_practice_damage_bonus_is_modest_and_still_capped(self):
+        helper = _extract_function(ROOT / 'bot.py', '_bot_fight_outgoing_damage', {
+            'BOT_FIGHT_PLAYER_DAMAGE_MULTIPLIER': BOT_FIGHT_PLAYER_DAMAGE_MULTIPLIER})
+        self.assertEqual(BOT_FIGHT_PLAYER_DAMAGE_MULTIPLIER, 1.10)
+        self.assertEqual(helper(100), 110)
+        # The caller passes this result through the same existing universal cap.
+        self.assertEqual(GameEngine(None).cap_damage(helper(1000), 1000, .35), 350)
+
+    def test_owner_domain_grant_is_free_idempotent_and_fail_closed(self):
+        grant = _extract_database_method('ensure_owner_domain', {
+            'OWNER_ID': 987654321, 'datetime': datetime})
+        normal = _OwnerDomainHarness(wins=23)
+        self.assertFalse(grant(normal, 7))
+        self.assertEqual(normal.statements, [])
+
+        owner = _OwnerDomainHarness(wins=23)
+        self.assertTrue(grant(owner, 987654321))
+        self.assertTrue(grant(owner, 987654321))
+        self.assertEqual(len(owner.insert_params), 1)
+        self.assertEqual(owner.insert_params[0][1], "Bot Owner's Domain")
+        self.assertEqual(owner.insert_params[0][3], 23)
+        self.assertTrue(any('UPDATE user_domains SET equipped=1' in sql
+                            for sql, _ in owner.statements))
+        self.assertFalse(any(sql.startswith('UPDATE players') for sql, _ in owner.statements))
+
+        existing = _OwnerDomainHarness(
+            wins=200, domain={'id': 44, 'domain_name': 'Existing Technique Domain', 'power': 321})
+        self.assertTrue(grant(existing, 987654321))
+        self.assertEqual(existing.insert_params, [])
+        self.assertFalse(any('SET domain_name' in sql or 'SET power' in sql
+                             for sql, _ in existing.statements))
+
+        missing_account = _OwnerDomainHarness(player_exists=False)
+        self.assertFalse(grant(missing_account, 987654321))
+        self.assertEqual(missing_account.insert_params, [])
+
+        unconfigured_grant = _extract_database_method('ensure_owner_domain', {
+            'OWNER_ID': 0, 'datetime': datetime})
+        unconfigured = _OwnerDomainHarness(wins=5)
+        self.assertFalse(unconfigured_grant(unconfigured, 987654321))
+        self.assertEqual(unconfigured.statements, [])
+
+    def test_automatic_domain_unlock_and_500_win_refinement_cycle(self):
+        harness = _DomainWinHarness(wins=DOMAIN_UNLOCK_WINS - 2)
+        _add_win(harness, 17, 'Test Domain', 120, domain_eligible=True)
+        self.assertIsNone(harness.domain)
+        _add_win(harness, 17, 'Test Domain', 120, domain_eligible=True)
+        self.assertEqual(harness.domain['refinement'], 1)
+        self.assertEqual(harness.domain['wins_at_unlock'], DOMAIN_UNLOCK_WINS)
+
+        harness.wins = DOMAIN_UNLOCK_WINS + DOMAIN_REFINEMENT_WINS - 2
+        _add_win(harness, 17, 'Test Domain', 120, domain_eligible=True)
+        self.assertEqual(harness.domain['refinement'], 1)
+        harness.wins = DOMAIN_UNLOCK_WINS + DOMAIN_REFINEMENT_WINS - 1
+        _add_win(harness, 17, 'Test Domain', 120, domain_eligible=True)
+        self.assertEqual(harness.domain['refinement'], 2)
 
     def test_pve_opponents_scale_to_player_without_level_overflow(self):
         engine = GameEngine(None)

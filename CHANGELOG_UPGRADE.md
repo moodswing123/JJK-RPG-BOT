@@ -16,3 +16,11 @@
 - Added `test_rebalance_invariants.py` for roster normalization, hard caps, direct/API updates, progression, damage/passives, domain gates/counterplay, Sunshine, challenge scaling, practice opponent caps, and a tactical weaker-build upset. Updated obsolete instant-win assertions.
 - Offline validation passed: all 12 `test_*.py` scripts ran independently; unittest discovery passed 13 invariant tests; Python compilation and `git diff --check` passed.
 - Research is explicitly partial: only Yuji has a cited individual character review; the other 24 roster entries were not individually researched. The implementation is a provisional balance pass, not a complete anime-feat tier audit. No production PostgreSQL migration or deployment has been run.
+
+## Follow-up: Rich Message tables, practice-fight pace, and domain unlocks (December 4, 2026)
+
+- Converted Markdown pipe tables to real sanitized Rich Message HTML tables, covering missing/no parse mode, missing Python-Markdown fallback, aligned columns, adjacent tables, and escaped cell contents. Existing inline controls remain attached to the card and PTB fallback.
+- Increased roster move multipliers by 15% from fixed migration baselines, capped at 3.0; added a separate 1.10 player outgoing multiplier for bot practice fights before existing damage caps.
+- Centralized domain thresholds at Level 80, 400 wins, 75 PvP wins, 20 combo milestones, and 8 Perfect/Black Flash moments. The 500-win refinement cadence after the initial unlock remains unchanged; status text, gates, clashes, and automatic database progression were updated together.
+- Added a fail-closed, free, idempotent owner-domain grant/equip at startup for an existing owner account and on `/start`. Existing domain name/power are preserved; no wins, stats, or currency are fabricated or changed. A configured owner can use the domain without ordinary milestone eligibility.
+- Offline validation passed all 12 `test_*.py` scripts, `python3 -m unittest discover -v` (16 invariant cases), in-memory compilation of all 30 Python files, and `git diff --check`. Live Telegram, production PostgreSQL, and Railway behavior remain unverified.

@@ -2,6 +2,7 @@
 
 import ast
 import asyncio
+import builtins
 import io
 from pathlib import Path
 from types import SimpleNamespace
@@ -57,6 +58,41 @@ def test_rich_html_rendering_and_sanitization():
     assert "<b>safe</b>" in html_card
     assert "secret()" not in html_card
     assert 'href="https://example.com"' in html_card
+
+
+def test_markdown_pipe_tables_render_as_safe_html_tables_in_all_paths():
+    text = (
+        "CHARACTER\n\n"
+        "| ⚔️ ATK | 🛡️ DEF | 💨 SPD |\n"
+        "| :--- | ---: | :---: |\n"
+        "| 500 | 400 | 300 |\n"
+        "| ❤️ Max HP | ⚡ Max CE |\n"
+        "| --- | --- |\n"
+        "| 650 | 500 |"
+    )
+    for parse_mode in (None, "Markdown"):
+        card = render_rich_card(text, parse_mode=parse_mode)
+        assert card.count("<table>") == 2
+        assert "<th>⚔️ ATK</th>" in card and "<td>500</td>" in card
+        assert "<th>❤️ Max HP</th>" in card and "<td>650</td>" in card
+        assert "| :---" not in card and "| --- |" not in card
+
+    unsafe_table = (
+        "CELL\n\n| Label | Value |\n| --- | --- |\n"
+        "| Name | <script>alert(1)</script> & safe |"
+    )
+    original_import = builtins.__import__
+
+    def without_markdown(name, *args, **kwargs):
+        if name == "markdown":
+            raise ImportError("simulated optional parser absence")
+        return original_import(name, *args, **kwargs)
+
+    with patch("builtins.__import__", side_effect=without_markdown):
+        fallback = render_rich_card(unsafe_table, parse_mode="Markdown")
+    assert "<table>" in fallback and "<td>Name</td>" in fallback
+    assert "&lt;script&gt;alert(1)&lt;/script&gt; &amp; safe" in fallback
+    assert "<script>" not in fallback
 
 
 def test_inline_keyboard_mapping_or_safe_fallback():
@@ -562,6 +598,7 @@ def test_wallet_and_pve_battle_restore_image_delivery():
 
 def run():
     test_rich_html_rendering_and_sanitization()
+    test_markdown_pipe_tables_render_as_safe_html_tables_in_all_paths()
     test_inline_keyboard_mapping_or_safe_fallback()
     test_pvp_decline_is_restricted_to_target_and_callback_routes_both_ids()
     test_characters_button_replaces_the_invoking_menu_card()

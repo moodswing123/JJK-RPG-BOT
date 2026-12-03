@@ -88,6 +88,10 @@ BOT_CE_MULTIPLIER = 0.80
 BOT_DAMAGE_MULTIPLIER = 0.80
 BOT_WIN_RATE = float(os.getenv('BOT_WIN_RATE', '0.12'))
 BOT_STRONG_MULTIPLIER = float(os.getenv('BOT_STRONG_MULTIPLIER', '1.50'))
+# A modest roster move bump plus this bot-only outgoing bonus reduces long
+# practice fights without raising player-to-player damage.
+ROSTER_MOVE_DAMAGE_BOOST = 1.15
+BOT_FIGHT_PLAYER_DAMAGE_MULTIPLIER = 1.10
 # Battle yen payouts are intentionally reduced by 40%; XP is unchanged.
 BATTLE_YEN_MULTIPLIER = float(os.getenv('BATTLE_YEN_MULTIPLIER', '0.60'))
 DAMAGE_VARIANCE_MIN = 0.90
@@ -103,12 +107,19 @@ GOJO_DODGE_CHANCE = 0.10
 JOJO_CRIT_BONUS = 0.05
 ULTIMATE_DOMAIN_COOLDOWN_SECONDS = 300
 ULTIMATE_DOMAIN_DAMAGE = 0  # legacy compatibility only; no instant-win path
-DOMAIN_MIN_LEVEL = 90
 GOJO_MOVE_MULTIPLIER = 1.0
 SUKUNA_MOVE_MULTIPLIER = 1.0
 DEFAULT_DAMAGE_CAP_RATIO = 0.35
 DOMAIN_DAMAGE_CAP_RATIO = 0.45
 ESCANOR_PEAK_DAMAGE_CAP_RATIO = 0.55
+# Domain requirements are eased from the initial launch thresholds. Refinement
+# progress after the first unlock remains on its existing 500-win cycle.
+DOMAIN_MIN_LEVEL = 80
+DOMAIN_UNLOCK_WINS = 400
+DOMAIN_REFINEMENT_WINS = 500
+DOMAIN_MIN_PVP_WINS = 75
+DOMAIN_MIN_COMBO_MILESTONES = 20
+DOMAIN_MIN_PERFECT_MOMENTS = 8
 SUNSHINE_CYCLE_ROUNDS = 9
 SUNSHINE_PEAK_START_ROUND = 4
 SUNSHINE_PEAK_DURATION_ROUNDS = 2

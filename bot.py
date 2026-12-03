@@ -30,7 +30,10 @@ from config import (BOT_TOKEN, OWNER_ID, ADMIN_IDS, MAX_LEVEL,
                     BOT_SPEED_MULTIPLIER, BOT_CE_MULTIPLIER,
                     BOT_DAMAGE_MULTIPLIER, BOT_WIN_RATE, BOT_STRONG_MULTIPLIER,
                     BATTLE_YEN_MULTIPLIER,
-                    DOMAIN_MIN_LEVEL, GOJO_MOVE_MULTIPLIER, SUKUNA_MOVE_MULTIPLIER,
+                    DOMAIN_MIN_LEVEL, DOMAIN_UNLOCK_WINS, DOMAIN_REFINEMENT_WINS,
+                    DOMAIN_MIN_PVP_WINS, DOMAIN_MIN_COMBO_MILESTONES,
+                    DOMAIN_MIN_PERFECT_MOMENTS, BOT_FIGHT_PLAYER_DAMAGE_MULTIPLIER,
+                    GOJO_MOVE_MULTIPLIER, SUKUNA_MOVE_MULTIPLIER,
                     CHARACTER_IMAGE_URLS, GEAR_IMAGE_URLS,
                     ULTIMATE_DOMAIN_COOLDOWN_SECONDS, DEFAULT_DAMAGE_CAP_RATIO,
                     DOMAIN_DAMAGE_CAP_RATIO, ESCANOR_PEAK_DAMAGE_CAP_RATIO,
@@ -59,6 +62,12 @@ logging.basicConfig(
 logger = logging.getLogger(__name__)
 
 db = Database()
+if int(OWNER_ID or 0) > 0:
+    try:
+        if hasattr(db, 'ensure_owner_domain') and db.get_player(int(OWNER_ID)):
+            db.ensure_owner_domain(int(OWNER_ID))
+    except Exception as exc:
+        logger.warning("Could not initialize configured owner domain (%s)", type(exc).__name__)
 if hasattr(db, 'prune_clans'):
     db.prune_clans()
 if hasattr(db, 'get_admin_ids'):
@@ -84,6 +93,11 @@ def _energy_bar(current: int, maximum: int, length: int = 15) -> str:
 def _battle_yen(amount: int) -> int:
     """Apply the battle-only yen reduction; XP and other rewards are unchanged."""
     return max(1, int(int(amount) * BATTLE_YEN_MULTIPLIER))
+
+
+def _bot_fight_outgoing_damage(damage: int) -> int:
+    """Apply the bot-practice-only damage bump before the universal damage cap."""
+    return max(0, int(max(0, int(damage or 0)) * BOT_FIGHT_PLAYER_DAMAGE_MULTIPLIER))
 
 
 TELEGRAM_CAPTION_LIMIT = 1024
@@ -731,6 +745,11 @@ def _difficulty_reward_multiplier(player: dict, opponent: dict | None = None) ->
 
 def _domain_gate(player: dict) -> tuple[bool, str]:
     """Every domain path requires level, wins, PvP, combo, and perfect-hit milestones."""
+    try:
+        if int(OWNER_ID or 0) > 0 and int(player.get('user_id', 0) or 0) == int(OWNER_ID):
+            return True, ''
+    except (TypeError, ValueError, OverflowError):
+        pass
     level = int(player.get('level', 1) or 1)
     wins = int(player.get('wins', 0) or 0)
     pvp_wins = int(player.get('pvp_wins', 0) or 0)
@@ -738,14 +757,14 @@ def _domain_gate(player: dict) -> tuple[bool, str]:
     perfect_moments = int(player.get('perfect_moments', 0) or 0)
     if level < DOMAIN_MIN_LEVEL:
         return False, f"Domain Expansion unlocks at Level {DOMAIN_MIN_LEVEL}."
-    if wins < 500:
-        return False, f"Domain Expansion requires Refinement 1 — you need {500 - wins} more wins."
-    if pvp_wins < 100:
-        return False, f"Domain Expansion requires 100 PvP wins — you need {100 - pvp_wins} more."
-    if combo_milestones < 25:
-        return False, f"Domain Expansion requires 25 combo milestones — you need {25 - combo_milestones} more."
-    if perfect_moments < 10:
-        return False, f"Domain Expansion requires 10 Perfect/Black Flash moments — you need {10 - perfect_moments} more."
+    if wins < DOMAIN_UNLOCK_WINS:
+        return False, f"Domain Expansion requires Refinement 1 — you need {DOMAIN_UNLOCK_WINS - wins} more wins."
+    if pvp_wins < DOMAIN_MIN_PVP_WINS:
+        return False, f"Domain Expansion requires {DOMAIN_MIN_PVP_WINS} PvP wins — you need {DOMAIN_MIN_PVP_WINS - pvp_wins} more."
+    if combo_milestones < DOMAIN_MIN_COMBO_MILESTONES:
+        return False, f"Domain Expansion requires {DOMAIN_MIN_COMBO_MILESTONES} combo milestones — you need {DOMAIN_MIN_COMBO_MILESTONES - combo_milestones} more."
+    if perfect_moments < DOMAIN_MIN_PERFECT_MOMENTS:
+        return False, f"Domain Expansion requires {DOMAIN_MIN_PERFECT_MOMENTS} Perfect/Black Flash moments — you need {DOMAIN_MIN_PERFECT_MOMENTS - perfect_moments} more."
     return True, ''
 
 
@@ -998,15 +1017,17 @@ async def domain_expansion_command(update: Update, context: ContextTypes.DEFAULT
         requirements = []
         if level < DOMAIN_MIN_LEVEL:
             requirements.append(f"Level {DOMAIN_MIN_LEVEL} (you are Level {level})")
-        if total_wins < 500:
-            requirements.append(f"500 wins (you need {500 - total_wins} more)")
+        if total_wins < DOMAIN_UNLOCK_WINS:
+            requirements.append(f"{DOMAIN_UNLOCK_WINS} wins (you need {DOMAIN_UNLOCK_WINS - total_wins} more)")
         stats = db.get_battle_statistics(user.id)
-        if stats['pvp_wins'] < 100:
-            requirements.append(f"100 PvP wins (you need {100 - stats['pvp_wins']} more)")
-        if stats['combo_milestones'] < 25:
-            requirements.append(f"25 combo milestones (you need {25 - stats['combo_milestones']} more)")
-        if stats['perfect_moments'] < 10:
-            requirements.append(f"10 Perfect/Black Flash moments (you need {10 - stats['perfect_moments']} more)")
+        if stats['pvp_wins'] < DOMAIN_MIN_PVP_WINS:
+            requirements.append(f"{DOMAIN_MIN_PVP_WINS} PvP wins (you need {DOMAIN_MIN_PVP_WINS - stats['pvp_wins']} more)")
+        if stats['combo_milestones'] < DOMAIN_MIN_COMBO_MILESTONES:
+            requirements.append(f"{DOMAIN_MIN_COMBO_MILESTONES} combo milestones (you need {DOMAIN_MIN_COMBO_MILESTONES - stats['combo_milestones']} more)")
+        if stats['perfect_moments'] < DOMAIN_MIN_PERFECT_MOMENTS:
+            requirements.append(f"{DOMAIN_MIN_PERFECT_MOMENTS} Perfect/Black Flash moments (you need {DOMAIN_MIN_PERFECT_MOMENTS - stats['perfect_moments']} more)")
+        if is_owner(user.id):
+            requirements = []
         eligibility_text = (
             "✅ You meet the domain requirements. Use `/a domain` in battle."
             if not requirements else
@@ -1014,12 +1035,12 @@ async def domain_expansion_command(update: Update, context: ContextTypes.DEFAULT
         )
         if refinement >= 1:
             next_text = (
-                f"⚔️ Battle progress to next refinement: {battle_progress}/500 wins\n"
+                f"⚔️ Battle progress to next refinement: {battle_progress}/{DOMAIN_REFINEMENT_WINS} wins\n"
                 f"🏆 Total wins: {total_wins}\n"
             )
         else:
             next_text = (
-                f"⚔️ Battle progress to Refinement 1: {battle_progress}/500 wins\n"
+                f"⚔️ Battle progress to Refinement 1: {battle_progress}/{DOMAIN_UNLOCK_WINS} wins\n"
                 f"🏆 Total wins: {total_wins}\n"
             )
         ok, text = True, (
@@ -1032,9 +1053,9 @@ async def domain_expansion_command(update: Update, context: ContextTypes.DEFAULT
             f"{eligibility_text}\n"
             + next_text
             + (
-                "✨ Refinement is earned through gameplay. Every 500 wins grants +1 Refinement.\n"
+                f"✨ Refinement is earned through gameplay. Every {DOMAIN_REFINEMENT_WINS} wins grants +1 Refinement.\n"
                 if refinement >= 1 else
-                "🔒 Reach 500 wins to earn Refinement 1 and automatically unlock your Domain.\n"
+                f"🔒 Reach {DOMAIN_UNLOCK_WINS} wins plus the listed milestones to earn Refinement 1 and automatically unlock your Domain.\n"
             )
             + "Use `/domain clash @player` to resolve a clash."
         )
@@ -1620,6 +1641,13 @@ async def endgame_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     user = update.effective_user
     player = db.get_or_create_player(user.id, user.username, user.first_name)
+    owner_domain_ready = False
+    if int(OWNER_ID or 0) > 0 and int(user.id) == int(OWNER_ID):
+        try:
+            owner_domain_ready = bool(db.ensure_owner_domain(user.id))
+            expansion.players.pop(user.id, None)
+        except Exception as exc:
+            logger.warning("Could not initialize configured owner domain (%s)", type(exc).__name__)
 
     welcome_text = (
         f"🌀 **Welcome to Jujutsu Kaisen, {user.first_name}!**\n\n"
@@ -1642,6 +1670,8 @@ async def start_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         [InlineKeyboardButton("📜 Missions", callback_data='missions')]
     ]
     welcome_card = welcome_text + f"\n\n✨ Your assigned faction: **{player.get('faction', 'Sorcerer')}**"
+    if owner_domain_ready:
+        welcome_card += "\n\n🌀 Your owner Domain is unlocked and equipped. Use `/domain` to view it."
     markup = InlineKeyboardMarkup(keyboard)
     try:
         awakening_image = image_gen.generate_faction_awakening(player)
@@ -2291,7 +2321,8 @@ async def _handle_bot_battle_move(update, context, player, battle, move_input: s
             move, combo=battle['combo']
         )
         damage = _competitive_damage_cap(
-            player, bot_player, move, max(0, int(damage * strategy_multiplier)))
+            player, bot_player, move,
+            _bot_fight_outgoing_damage(int(damage * strategy_multiplier)))
         battle['combo'] += 1
         battle['perfect_moments'] += int(perfect)
         battle['black_flash_moments'] += int(black_flash)
@@ -3710,7 +3741,7 @@ async def learn_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if hidden:
             if _is_domain_move_name(hidden['name']):
                 await update.effective_message.reply_text(
-                    "❌ Domain Expansion is not a learnable technique. Use `/domain` after reaching Level 90 and 500 wins.",
+                    f"❌ Domain Expansion is not a learnable technique. Use `/domain` after reaching Level {DOMAIN_MIN_LEVEL} and {DOMAIN_UNLOCK_WINS} wins.",
                     parse_mode='Markdown')
                 return
             if not _technique_matches_character(hidden, player.get('character_id')):
@@ -3767,7 +3798,7 @@ async def learn_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
     if _is_domain_move_name(tech_name):
         await update.effective_message.reply_text(
-            "❌ Domain Expansion is not a learnable technique. Use `/domain` after reaching Level 90 and 500 wins.",
+            f"❌ Domain Expansion is not a learnable technique. Use `/domain` after reaching Level {DOMAIN_MIN_LEVEL} and {DOMAIN_UNLOCK_WINS} wins.",
             parse_mode='Markdown')
         return
 

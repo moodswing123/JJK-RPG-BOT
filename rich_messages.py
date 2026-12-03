@@ -127,8 +127,6 @@ def _markdown_html(text: str, parse_mode: Any = None) -> str:
     """Translate Telegram Markdown to the subset accepted by Rich Messages."""
     source = str(text or "")
     mode = getattr(parse_mode, "value", parse_mode)
-    if not mode:
-        return _sanitize(_plain_html_with_metric_tables(source))
     if mode and "markdown" not in str(mode).lower():
         # HTML and entity modes are not reinterpreted as Markdown. HTML still
         # passes through the sanitizer below; entity formatting is retained in
@@ -136,6 +134,12 @@ def _markdown_html(text: str, parse_mode: Any = None) -> str:
         if "html" in str(mode).lower():
             return _sanitize(source)
         source = re.sub(r"[*_`~]", "", source)
+    source, pipe_tables = _extract_markdown_pipe_tables(source)
+    if not mode:
+        generated = _plain_html_with_metric_tables(source)
+        for token, table_html in pipe_tables.items():
+            generated = generated.replace(f"<p>{token}</p>", table_html)
+        return _sanitize(generated)
     source = _pipe_metrics_to_tables(source)
     try:
         import markdown
@@ -146,8 +150,83 @@ def _markdown_html(text: str, parse_mode: Any = None) -> str:
             output_format="html",
         )
     except ImportError:
-        generated = "<p>" + html.escape(source, quote=False).replace("\n", "<br/>") + "</p>"
+        fallback_parts = []
+        for line in source.splitlines():
+            token = line.strip()
+            if token in pipe_tables:
+                fallback_parts.append(pipe_tables[token])
+            elif line.strip():
+                fallback_parts.append("<p>" + html.escape(line, quote=False) + "</p>")
+            else:
+                fallback_parts.append("<br/>")
+        generated = "".join(fallback_parts)
+    for token, table_html in pipe_tables.items():
+        generated = re.sub(rf"<p>\s*{re.escape(token)}\s*</p>", table_html, generated)
     return _sanitize(generated)
+
+
+def _split_markdown_pipe_row(line: str) -> list[str]:
+    """Split a Markdown table row while tolerating optional outer pipes."""
+    source = str(line).strip()
+    if source.startswith("|"):
+        source = source[1:]
+    if source.endswith("|"):
+        source = source[:-1]
+    return [cell.strip() for cell in source.split("|")]
+
+
+def _extract_markdown_pipe_tables(source: str) -> tuple[str, dict[str, str]]:
+    """Replace valid pipe-table blocks with safe placeholders and HTML tables."""
+    lines = str(source or "").splitlines()
+    output = []
+    tables = {}
+    index = 0
+    line_no = 0
+    fence_char = None
+    while line_no < len(lines):
+        line = lines[line_no]
+        fence = re.match(r"^\s*(```+|~~~+)", line)
+        if fence:
+            marker = fence.group(1)[0]
+            fence_char = None if fence_char == marker else (marker if fence_char is None else fence_char)
+            output.append(line)
+            line_no += 1
+            continue
+        if fence_char is not None or line_no + 1 >= len(lines):
+            output.append(line)
+            line_no += 1
+            continue
+
+        header = _split_markdown_pipe_row(line)
+        separator = _split_markdown_pipe_row(lines[line_no + 1])
+        valid_separator = (
+            len(header) >= 2 and len(separator) == len(header)
+            and all(re.fullmatch(r":?-{3,}:?", cell.replace(" ", "")) for cell in separator)
+        )
+        if not valid_separator:
+            output.append(line)
+            line_no += 1
+            continue
+
+        table_rows = [header]
+        line_no += 2
+        while line_no < len(lines) and lines[line_no].strip():
+            row = _split_markdown_pipe_row(lines[line_no])
+            if len(row) != len(header):
+                break
+            table_rows.append(row)
+            line_no += 1
+
+        token = f"MANUSRICHPIPE_TABLE_{index}_TOKEN"
+        index += 1
+        header_html = "".join(f"<th>{html.escape(cell, quote=False)}</th>" for cell in table_rows[0])
+        body_html = "".join(
+            "<tr>" + "".join(f"<td>{html.escape(cell, quote=False)}</td>" for cell in row) + "</tr>"
+            for row in table_rows[1:]
+        )
+        tables[token] = f"<table><tr>{header_html}</tr>{body_html}</table>"
+        output.extend(("", token, ""))
+    return "\n".join(output), tables
 
 
 def _pipe_metrics_to_tables(source: str) -> str:

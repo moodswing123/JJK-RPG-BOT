@@ -135,3 +135,27 @@ The only character-specific evidence note is for Yuji. It distinguishes early an
 ### 10. Release status and remaining validation
 
 No production database migration, bot deployment, or live Telegram battle was performed. Tests are offline; they do not validate PostgreSQL execution, live PvP concurrency, or game feel with players. The completed source changes are delivered in the repository separately from any production rollout.
+
+## Follow-up: Rich Message tables, faster practice fights, and domain unlock adjustments (December 4, 2026)
+
+This follow-up addresses the table layout shown by the user and three balance/progression requests. It is separate from the earlier Rich Message image restoration and partial roster balance work; it does not claim that every bot screen has been redesigned.
+
+### Rich Message tables
+
+Markdown pipe-table blocks are now recognized before either Rich Message HTML rendering path, including when no parse mode is provided and when the optional Python-Markdown package is unavailable. Header/body cells are converted into real `<table>`, `<tr>`, `<th>`, and `<td>` elements; alignment separators are omitted. Multiple adjacent tables with differing column counts are supported. Cell content is HTML-escaped and the generated result still passes through the existing Rich HTML sanitizer. Inline callback buttons remain embedded with the Rich Message and the existing PTB fallback retains the inline keyboard.
+
+### Combat and domain progression
+
+Roster move multipliers receive a 15% increase from their fixed migration baselines, with a 3.0 move-multiplier ceiling. Bot-practice player attacks additionally receive a bot-mode-only 1.10 multiplier before the pre-existing competitive damage cap; opponent damage, PvP-specific logic, and damage caps are not raised by that extra bonus.
+
+Domain requirements are centralized and eased to Level 80, 400 total wins, 75 PvP wins, 20 combo milestones, and 8 Perfect/Black Flash moments. All five remain required for ordinary players. The first domain still unlocks automatically only when the player meets the level and milestone requirements; later refinement levels retain the existing 500-win cadence. Status text, command gates, clash checks, and database win progression use the shared configuration values.
+
+### Bot owner domain
+
+If `OWNER_ID` is configured to a positive ID, startup equips the owner’s existing domain when the account already exists; `/start` also ensures the grant immediately after creating or refreshing the owner’s account. If no domain exists, the bot creates a default owner domain and equips it without charging yen. The operation is idempotent, fails closed when owner configuration is absent/zero or the account is missing, preserves an existing domain name and power, and does not alter wins, battle milestones, or player stats. The configured owner bypasses ordinary domain eligibility gates to make the automatically equipped domain usable; no configured owner ID is emitted in logs or user-facing text.
+
+### Verification and deployment status
+
+The follow-up passed all 12 repository `test_*.py` scripts, `python3 -m unittest discover -v` (16 invariant cases plus the discovered repository regression checks), in-memory compilation of all 30 Python files, and `git diff --check`. New regressions cover aligned/adjacent table rendering, optional-parser fallback, escaped table cells, roster multiplier ceilings, bounded practice damage, domain unlock/refinement boundaries, and owner-only/idempotent/free owner-domain behavior including unset configuration and preservation of an existing domain.
+
+No live Telegram client test, production PostgreSQL operation/migration, or Railway deployment was performed. Production owner initialization and first-start behavior therefore remain deployment-side validation items.

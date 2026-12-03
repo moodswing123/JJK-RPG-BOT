@@ -1,6 +1,10 @@
 import random
 import time
 from datetime import datetime, timedelta
+from config import (
+    OWNER_ID, DOMAIN_MIN_LEVEL, DOMAIN_UNLOCK_WINS, DOMAIN_REFINEMENT_WINS,
+    DOMAIN_MIN_PVP_WINS, DOMAIN_MIN_COMBO_MILESTONES, DOMAIN_MIN_PERFECT_MOMENTS,
+)
 
 
 GEAR_PRICES = {
@@ -144,6 +148,14 @@ class ExpansionSystem:
 
         self._seed_sample_world()
         self._load_persistent_clans()
+
+    @staticmethod
+    def _is_configured_owner(user_id):
+        try:
+            owner_id = int(OWNER_ID or 0)
+            return owner_id > 0 and int(user_id) == owner_id
+        except (TypeError, ValueError, OverflowError):
+            return False
 
     # ─── Internal helpers ────────────────────────────────────────────────────
 
@@ -438,12 +450,12 @@ class ExpansionSystem:
         combo_milestones = int(player.get('combo_milestones', 0) or 0)
         perfect_moments = int(player.get('perfect_moments', 0) or 0)
         unmet = []
-        if pvp_wins < 100:
-            unmet.append(f"100 PvP wins ({100 - pvp_wins} remaining)")
-        if combo_milestones < 25:
-            unmet.append(f"25 combo milestones ({25 - combo_milestones} remaining)")
-        if perfect_moments < 10:
-            unmet.append(f"10 Perfect/Black Flash moments ({10 - perfect_moments} remaining)")
+        if pvp_wins < DOMAIN_MIN_PVP_WINS:
+            unmet.append(f"{DOMAIN_MIN_PVP_WINS} PvP wins ({DOMAIN_MIN_PVP_WINS - pvp_wins} remaining)")
+        if combo_milestones < DOMAIN_MIN_COMBO_MILESTONES:
+            unmet.append(f"{DOMAIN_MIN_COMBO_MILESTONES} combo milestones ({DOMAIN_MIN_COMBO_MILESTONES - combo_milestones} remaining)")
+        if perfect_moments < DOMAIN_MIN_PERFECT_MOMENTS:
+            unmet.append(f"{DOMAIN_MIN_PERFECT_MOMENTS} Perfect/Black Flash moments ({DOMAIN_MIN_PERFECT_MOMENTS - perfect_moments} remaining)")
         return unmet
 
     def progress(self, user_id):
@@ -471,10 +483,10 @@ class ExpansionSystem:
         if dom and int(dom.get("refinement", 0)) > 0:
             wins_at_unlock = int(dom.get("wins_at_unlock", 0))
             cycle_wins = max(0, total_wins - wins_at_unlock)
-            battle_progress = cycle_wins % 500
+            battle_progress = cycle_wins % DOMAIN_REFINEMENT_WINS
         else:
             wins_at_unlock = 0
-            battle_progress = total_wins % 500
+            battle_progress = min(total_wins, DOMAIN_UNLOCK_WINS)
         return {
             "domain_name":       dom["name"]      if dom else None,
             "domain_refinement": dom["refinement"] if dom else 0,
@@ -484,23 +496,23 @@ class ExpansionSystem:
             "wins_at_unlock":    wins_at_unlock,
             "total_wins":        total_wins,
             "battle_progress":   battle_progress,
-            "battles_required":  500,
+            "battles_required":  DOMAIN_REFINEMENT_WINS if dom else DOMAIN_UNLOCK_WINS,
             "supporting_requirements": supporting_requirements,
         }
 
     def unlock_domain(self, user_id):
         """Domain unlock is earned through gameplay, not a manual command.
 
-        The first 500 wins produce Refinement 1 and automatically unlock the
-        player's domain. Level 90 and an awakened innate technique remain the
+        The configured win milestone produces Refinement 1 and automatically
+        unlocks the player's domain. The configured level and an awakened innate technique remain the
         basic eligibility requirements.
         """
         player = self.db.get_player(user_id) if self.db else None
-        if player and int(player.get("level", 1)) < 90:
-            return False, "Domain Expansion is restricted to level 90 and above."
+        if player and int(player.get("level", 1)) < DOMAIN_MIN_LEVEL:
+            return False, f"Domain Expansion is restricted to level {DOMAIN_MIN_LEVEL} and above."
         wins = int(player.get("wins", 0)) if player else 0
-        if wins < 500:
-            return False, f"Domain Expansion requires Refinement 1 — you need {500 - wins} more wins."
+        if wins < DOMAIN_UNLOCK_WINS:
+            return False, f"Domain Expansion requires Refinement 1 — you need {DOMAIN_UNLOCK_WINS - wins} more wins."
         unmet = self._domain_requirements(player)
         if unmet:
             return False, "Domain Expansion also requires: " + "; ".join(unmet) + "."
@@ -517,7 +529,7 @@ class ExpansionSystem:
         player = self.db.get_player(user_id) if self.db else None
         level = int(player.get("level", 1)) if player else 1
         eligible = (
-            level >= 90 and bool(p.get("innate_technique"))
+            level >= DOMAIN_MIN_LEVEL and bool(p.get("innate_technique"))
             and not self._domain_requirements(player)
         )
         self.db.add_win(
@@ -538,10 +550,12 @@ class ExpansionSystem:
     def domain_clash(self, user_id, opponent_id):
         for participant in (user_id, opponent_id):
             player = self.db.get_player(participant) if self.db else None
-            if player and int(player.get("level", 1)) < 90:
-                return {"winner": None, "score": "Domain clash requires level 90+"}
-            if player and int(player.get("wins", 0)) < 500:
-                return {"winner": None, "score": "Domain clash requires Refinement 1 (500 wins)"}
+            if not self._is_configured_owner(participant) and player and int(player.get("level", 1)) < DOMAIN_MIN_LEVEL:
+                return {"winner": None, "score": f"Domain clash requires level {DOMAIN_MIN_LEVEL}+"}
+            if not self._is_configured_owner(participant) and player and int(player.get("wins", 0)) < DOMAIN_UNLOCK_WINS:
+                return {"winner": None, "score": f"Domain clash requires Refinement 1 ({DOMAIN_UNLOCK_WINS} wins)"}
+            if self._is_configured_owner(participant):
+                continue
             unmet = self._domain_requirements(player)
             if unmet:
                 return {"winner": None, "score": "Domain clash requires: " + "; ".join(unmet)}
@@ -552,7 +566,7 @@ class ExpansionSystem:
         p_score = (int(p_dom.get("refinement", 0)) * 100) + int(p_dom.get("mastery", 0))
         o_score = (int(o_dom.get("refinement", 0)) * 100) + int(o_dom.get("mastery", 0))
         if not p_dom:
-            return {"winner": None, "score": f"{p_score}-{o_score}", "error": "You do not have an unlocked Domain. Reach 500 wins for Refinement 1."}
+            return {"winner": None, "score": f"{p_score}-{o_score}", "error": f"You do not have an unlocked Domain. Reach {DOMAIN_UNLOCK_WINS} wins for Refinement 1."}
         if not o_dom:
             return {"winner": None, "score": f"{p_score}-{o_score}", "error": "Your opponent does not have an unlocked Domain."}
         winner  = user_id if p_score >= o_score else opponent_id
@@ -560,13 +574,14 @@ class ExpansionSystem:
 
     def domain_move(self, user_id):
         player = self.db.get_player(user_id) if self.db else None
-        if player and int(player.get("level", 1)) < 90:
-            return False, "Domain Expansion is restricted to level 90 and above."
-        if player and int(player.get("wins", 0)) < 500:
-            return False, f"Domain Expansion requires Refinement 1 — you need {500 - int(player.get('wins', 0))} more wins."
-        unmet = self._domain_requirements(player)
-        if unmet:
-            return False, "Domain Expansion also requires: " + "; ".join(unmet) + "."
+        if not self._is_configured_owner(user_id):
+            if player and int(player.get("level", 1)) < DOMAIN_MIN_LEVEL:
+                return False, f"Domain Expansion is restricted to level {DOMAIN_MIN_LEVEL} and above."
+            if player and int(player.get("wins", 0)) < DOMAIN_UNLOCK_WINS:
+                return False, f"Domain Expansion requires Refinement 1 — you need {DOMAIN_UNLOCK_WINS - int(player.get('wins', 0))} more wins."
+            unmet = self._domain_requirements(player)
+            if unmet:
+                return False, "Domain Expansion also requires: " + "; ".join(unmet) + "."
         p = self._ensure(user_id)
         dom = p.get("domain")
         if not dom or not dom.get("equipped"):
