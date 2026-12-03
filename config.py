@@ -3,6 +3,7 @@ Configuration file for JJK Bot
 """
 
 import os
+import math
 from dotenv import load_dotenv
 
 load_dotenv()
@@ -35,8 +36,26 @@ RANKS = ['Grade 4', 'Grade 3', 'Grade 2', 'Grade 1', 'Special Grade']
 # Cursed Spirit Grades
 SPIRIT_GRADES = ['Grade 4', 'Grade 3', 'Grade 2', 'Grade 1', 'Special Grade']
 
-# Max level
+# Combat progression and hard caps. These caps apply after every permanent
+# bonus, including equipment and legacy-data repair.
 MAX_LEVEL = 100
+STAT_CAPS = {
+    'attack': 600,
+    'defense': 600,
+    'speed': 500,
+    'max_hp': 2000,
+    'max_cursed_energy': 1500,
+}
+XP_CURVE_BASE = 100
+XP_CURVE_LINEAR = 12
+XP_CURVE_QUADRATIC = 1.5
+
+
+def xp_required_for_level(level: int) -> int:
+    """XP needed to advance from this level; bounded to the combat level cap."""
+    level = max(1, min(MAX_LEVEL, int(level or 1)))
+    return int(math.ceil(XP_CURVE_BASE + XP_CURVE_LINEAR * level +
+                         XP_CURVE_QUADRATIC * level * level))
 
 # Starting stats for new players
 STARTING_STATS = {
@@ -54,11 +73,11 @@ STARTING_STATS = {
 }
 
 # Per-level stat gains (used by recalc)
-LEVEL_GAIN_ATK = 5
-LEVEL_GAIN_DEF = 3
-LEVEL_GAIN_SPD = 2
-LEVEL_GAIN_HP = 10
-LEVEL_GAIN_CE = 5
+LEVEL_GAIN_ATK = 3
+LEVEL_GAIN_DEF = 2
+LEVEL_GAIN_SPD = 1
+LEVEL_GAIN_HP = 8
+LEVEL_GAIN_CE = 4
 
 # Combat balance constants. Keep these in one place so PvE, PvP, and practice
 # opponents use the same tunable rules.
@@ -75,17 +94,48 @@ DAMAGE_VARIANCE_MIN = 0.90
 DAMAGE_VARIANCE_MAX = 1.10
 CRIT_CHANCE = 0.05
 CRIT_MULTIPLIER = 1.60
-# Top-tier character passives and persistent ultimate-domain cooldown.
-SUKUNA_DAMAGE_MULTIPLIER = 8.10
-SUKUNA_DEFENSE_PENETRATION = 7.12
-GOJO_DAMAGE_REDUCTION = 5.12
-GOJO_DODGE_CHANCE = 3.08
-JOJO_CRIT_BONUS = 3.03
+# Bounded character passives. Move strength is defined by roster move data and
+# each passive is applied once in GameEngine.calculate_damage.
+SUKUNA_DAMAGE_MULTIPLIER = 1.18
+SUKUNA_DEFENSE_PENETRATION = 0.12
+GOJO_DAMAGE_REDUCTION = 0.22
+GOJO_DODGE_CHANCE = 0.10
+JOJO_CRIT_BONUS = 0.05
 ULTIMATE_DOMAIN_COOLDOWN_SECONDS = 300
-ULTIMATE_DOMAIN_DAMAGE = 999999999
+ULTIMATE_DOMAIN_DAMAGE = 0  # legacy compatibility only; no instant-win path
 DOMAIN_MIN_LEVEL = 90
-GOJO_MOVE_MULTIPLIER = 7.35
-SUKUNA_MOVE_MULTIPLIER = 7.35
+GOJO_MOVE_MULTIPLIER = 1.0
+SUKUNA_MOVE_MULTIPLIER = 1.0
+DEFAULT_DAMAGE_CAP_RATIO = 0.35
+DOMAIN_DAMAGE_CAP_RATIO = 0.45
+ESCANOR_PEAK_DAMAGE_CAP_RATIO = 0.55
+SUNSHINE_CYCLE_ROUNDS = 9
+SUNSHINE_PEAK_START_ROUND = 4
+SUNSHINE_PEAK_DURATION_ROUNDS = 2
+# One peak finisher per battle; the persistent domain cooldown discourages chaining.
+SUNSHINE_PEAK_MULTIPLIER = 1.55
+SUNSHINE_RISING_MULTIPLIER = 1.12
+SUNSHINE_EXHAUSTION_MULTIPLIER = 0.70
+SUNSHINE_EXHAUSTION_DAMAGE_TAKEN = 1.20
+TACTICAL_GUARD_DAMAGE_RATIO = 0.35
+TACTICAL_DODGE_BASE_CHANCE = 0.30
+TACTICAL_DODGE_MAX_CHANCE = 0.65
+TACTICAL_DOMAIN_GUARD_RATIO = 0.55
+
+
+def sunshine_state(round_number: int) -> tuple[str, float]:
+    """Return Escanor's battle-local dawn, rise, short peak, or exhaustion."""
+    try:
+        phase_round = max(1, int(round_number or 1))
+    except (TypeError, ValueError, OverflowError):
+        phase_round = 1
+    if SUNSHINE_PEAK_START_ROUND <= phase_round < SUNSHINE_PEAK_START_ROUND + SUNSHINE_PEAK_DURATION_ROUNDS:
+        return 'peak', SUNSHINE_PEAK_MULTIPLIER
+    if phase_round in (2, 3):
+        return 'rising', SUNSHINE_RISING_MULTIPLIER
+    if phase_round >= SUNSHINE_PEAK_START_ROUND + SUNSHINE_PEAK_DURATION_ROUNDS:
+        return 'exhausted', SUNSHINE_EXHAUSTION_MULTIPLIER
+    return 'dawn', .86
 # Explicit user-requested ultimate-domain display/effect value. This is used
 # by validated Gojo, Sukuna, and Escanor domain-equivalent moves.
 

@@ -25,14 +25,18 @@ from telegram.ext import (
     CallbackQueryHandler, ContextTypes, ApplicationHandlerStop, TypeHandler, filters
 )
 from config import (BOT_TOKEN, OWNER_ID, ADMIN_IDS, MAX_LEVEL,
+                    STAT_CAPS,
                     BOT_ATTACK_MULTIPLIER, BOT_DEFENSE_MULTIPLIER,
                     BOT_SPEED_MULTIPLIER, BOT_CE_MULTIPLIER,
                     BOT_DAMAGE_MULTIPLIER, BOT_WIN_RATE, BOT_STRONG_MULTIPLIER,
                     BATTLE_YEN_MULTIPLIER,
-                    ULTIMATE_DOMAIN_DAMAGE,
                     DOMAIN_MIN_LEVEL, GOJO_MOVE_MULTIPLIER, SUKUNA_MOVE_MULTIPLIER,
                     CHARACTER_IMAGE_URLS, GEAR_IMAGE_URLS,
-                    ULTIMATE_DOMAIN_COOLDOWN_SECONDS)
+                    ULTIMATE_DOMAIN_COOLDOWN_SECONDS, DEFAULT_DAMAGE_CAP_RATIO,
+                    DOMAIN_DAMAGE_CAP_RATIO, ESCANOR_PEAK_DAMAGE_CAP_RATIO,
+                    SUNSHINE_EXHAUSTION_DAMAGE_TAKEN, TACTICAL_GUARD_DAMAGE_RATIO,
+                    TACTICAL_DODGE_BASE_CHANCE, TACTICAL_DODGE_MAX_CHANCE,
+                    TACTICAL_DOMAIN_GUARD_RATIO, sunshine_state as _sunshine_state)
 from database import Database
 from game_engine import BattleResult, GameEngine
 from image_generator import ImageGenerator
@@ -183,6 +187,16 @@ async def _refresh_hud(context, message_ref, player1, player2, char1, char2, tur
         f"⚡ {player2.get('cursed_energy', 0)}/{player2.get('max_cursed_energy', 0)}\n\n"
         "Use /a <move> to continue or /flee to retreat."
     )
+    has_escanor = any(char and int(char.get('id', 0) or 0) == 25 for char in (char1, char2))
+    if has_escanor:
+        phase, _ = _sunshine_state(turn)
+        sunshine_text = {
+            'dawn': 'Dawn: output is low; Sunshine rises on rounds 2–3.',
+            'rising': 'Sunshine is rising; The One window opens on rounds 4–5.',
+            'peak': 'Sunshine peak: The One is available now; exhaustion follows.',
+            'exhausted': 'Sunshine exhaustion: lower output and increased damage taken.',
+        }[phase]
+        text += f"\n\n☀️ Sunshine — {sunshine_text}"
     try:
         await context.bot.edit_message_text(
             chat_id=message_ref['chat_id'], message_id=message_ref['message_id'],
@@ -398,7 +412,7 @@ def _available_move_slots(level: int) -> int:
 
 
 def _mark_ultimate_domain(player: dict, move: dict) -> dict:
-    """Apply domain access rules and top-tier character move scaling."""
+    """Tag domain or Escanor peak moves without multiplying their damage twice."""
     if not move:
         return move
     move = dict(move)
@@ -412,37 +426,18 @@ def _mark_ultimate_domain(player: dict, move: dict) -> dict:
         and 'the one' in name
         and 'ultimate' in name
     )
-    if 'domain' in name or is_escanor_ultimate:
+    if 'domain' in name:
         eligible, _ = _domain_gate(player)
-        # Escanor's noon finisher is a domain-equivalent signature move. It
-        # uses the same gate, lethal flags, and exact damage override as Gojo
-        # and Sukuna domains—there is no reduced multiplier path.
         if eligible:
             move['ultimate_domain'] = True
-            move['instant_defeat'] = True
-            move['damage_override'] = ULTIMATE_DOMAIN_DAMAGE
+            move['damage_cap_ratio'] = DOMAIN_DAMAGE_CAP_RATIO
         else:
             move['domain_locked'] = True
             move['domain_unlock_level'] = DOMAIN_MIN_LEVEL
             move['domain_lock_reason'] = _domain_gate(player)[1]
-    elif character_id == 4:
-        move['damage_multiplier'] = round(float(move.get('damage_multiplier', move.get('dmg_mult', 1.0))) * GOJO_MOVE_MULTIPLIER, 2)
-        move['dmg_mult'] = move['damage_multiplier']
-    elif character_id == 23:
-        move['damage_multiplier'] = round(float(move.get('damage_multiplier', move.get('dmg_mult', 1.0))) * SUKUNA_MOVE_MULTIPLIER * 2, 2)
-        move['dmg_mult'] = move['damage_multiplier']
-    elif character_id == 5:
-        move['damage_multiplier'] = round(float(move.get('damage_multiplier', move.get('dmg_mult', 1.0))) * SUKUNA_MOVE_MULTIPLIER, 2)
-        move['dmg_mult'] = move['damage_multiplier']
-    elif character_id == 25:
-        move['damage_multiplier'] = 25.0
-        move['dmg_mult'] = 25.0
-    elif character_id not in ELITE_CHARACTER_IDS and not _is_domain_move_name(name):
-        # Keep ordinary characters competitive; domain behavior is unchanged.
-        move['damage_multiplier'] = min(
-            3.5, float(move.get('damage_multiplier', move.get('dmg_mult', 1.0)))
-        )
-        move['dmg_mult'] = move['damage_multiplier']
+    if is_escanor_ultimate:
+        move['escanor_ultimate'] = True
+        move['damage_cap_ratio'] = ESCANOR_PEAK_DAMAGE_CAP_RATIO
     return move
 
 
@@ -450,25 +445,34 @@ ELITE_CHARACTER_IDS = frozenset((4, 5, 23, 25))
 
 
 def _competitive_damage_cap(attacker: dict, defender: dict, move: dict, damage: int) -> int:
-    """Keep domains and elite matchups competitive without weakening normal fights."""
-    defender_max_hp = int(defender.get('max_hp') or defender.get('hp') or 0)
-    if defender_max_hp <= 1:
-        return max(1, int(damage))
-    move_name = str(move.get('name') or '').lower()
-    if _is_domain_move_name(move_name):
-        # Domains remain lethal by design, including the configured override.
-        return max(1, int(damage))
-    if (attacker.get('character_id') in ELITE_CHARACTER_IDS and
-            defender.get('character_id') in ELITE_CHARACTER_IDS):
-        # Elite-vs-elite moves remain dangerous but require several turns.
-        return min(int(damage), max(1, int(defender_max_hp * 0.45)))
-    return max(1, int(damage))
+    """Compatibility wrapper; damage caps are shared-engine rules for every mode."""
+    ratio = move.get('damage_cap_ratio', DOMAIN_DAMAGE_CAP_RATIO if move.get('ultimate_domain')
+                     else DEFAULT_DAMAGE_CAP_RATIO)
+    return game.cap_damage(damage, defender.get('max_hp') or defender.get('hp'), ratio)
 
 
-def _combat_modifiers(attacker: dict, defender: dict, move: dict = None):
+def _effective_speed(player: dict, round_number: int = 1) -> float:
+    speed = max(1, min(STAT_CAPS['speed'], int(player.get('speed', 1) or 1)))
+    if player.get('character_id') == 25:
+        phase, _ = _sunshine_state(round_number)
+        if phase == 'peak':
+            return speed * 1.20
+        if phase == 'exhausted':
+            return speed * .80
+    return float(speed)
+
+
+def _combat_modifiers(attacker: dict, defender: dict, move: dict = None,
+                      round_number: int = 1):
     """Combine character passives with bounded move-specific interactions."""
     attack_mod = dict(game.character_modifiers(attacker))
     defend_mod = dict(game.character_modifiers(defender))
+    if defender.get('character_id') == 25:
+        phase, _ = _sunshine_state(round_number)
+        if phase == 'peak':
+            defend_mod['damage_reduction'] = min(.65, defend_mod.get('damage_reduction', 0) + .10)
+        elif phase == 'exhausted':
+            defend_mod['damage_taken_multiplier'] = SUNSHINE_EXHAUSTION_DAMAGE_TAKEN
     for gear in expansion.gear(attacker.get('user_id')) if attacker.get('user_id') else []:
         if not gear.get('equipped'):
             continue
@@ -520,8 +524,6 @@ def _combat_modifiers(attacker: dict, defender: dict, move: dict = None):
     move_name = str((move or {}).get('name') or '').lower()
     if attacker.get('character_id') in (5, 23) and ('cleave' in move_name or 'world cutting' in move_name or 'dismantle' in move_name):
         attack_mod['defense_penetration'] = min(.35, attack_mod.get('defense_penetration', 0) + .10)
-    if attacker.get('character_id') == 25 and ('star platinum' in move_name or 'ora ora' in move_name):
-        attack_mod['crit_bonus'] = min(.10, attack_mod.get('crit_bonus', 0) + .02)
     return attack_mod, defend_mod
 
 
@@ -632,6 +634,29 @@ def _strategy_multiplier(move: dict, defender_move: dict | None = None,
     return multiplier, perfect, black_flash, label
 
 
+def _apply_tactical_defense(defensive_move: dict | None, damage: int,
+                            defender: dict, attacker: dict,
+                            round_number: int = 1,
+                            incoming_move: dict | None = None) -> tuple[int, str]:
+    """Resolve a committed guard or a finite, speed-weighted dodge chance."""
+    action = (defensive_move or {}).get('action')
+    damage = max(0, int(damage or 0))
+    if action == 'guard':
+        reduction_ratio = (TACTICAL_DOMAIN_GUARD_RATIO
+                           if (incoming_move or {}).get('ultimate_domain')
+                           else TACTICAL_GUARD_DAMAGE_RATIO)
+        return max(1, int(damage * reduction_ratio)) if damage else 0, 'Guard reduced the hit'
+    if action == 'dodge':
+        speed_edge = (_effective_speed(defender, round_number) -
+                      _effective_speed(attacker, round_number)) / 1000.0
+        chance = max(TACTICAL_DODGE_BASE_CHANCE,
+                     min(TACTICAL_DODGE_MAX_CHANCE, TACTICAL_DODGE_BASE_CHANCE + speed_edge))
+        if random.random() < chance:
+            return 0, f'Dodged ({chance:.0%} chance)'
+        return damage, f'Dodge failed ({chance:.0%} chance)'
+    return damage, ''
+
+
 def _difficulty_reward_multiplier(player: dict, opponent: dict | None = None) -> float:
     """Pay a modest bonus for defeating a comparably or more powerful opponent."""
     if not opponent:
@@ -668,35 +693,32 @@ def _domain_gate(player: dict) -> tuple[bool, str]:
 
 
 def _calculate_move_damage(attacker: dict, defender: dict, move: dict,
-                           target_max_hp: int | None = None) -> int:
-    """Calculate technique damage without shrinking it to a weak target's HP.
-
-    Damage scales from attacker stats and move multipliers; it is not reduced
-    merely because the defender has low maximum HP.
-    """
-    if str(move.get('name') or '').lower() == 'dismantle':
-        if attacker.get('character_id') == 23:
-            return _competitive_damage_cap(attacker, defender, move, random.randint(1400, 2800))
-        if attacker.get('character_id') == 5:
-            return _competitive_damage_cap(attacker, defender, move, random.randint(700, 1400))
-    damage_min = move.get('damage_min')
-    damage_max = move.get('damage_max')
-    if damage_min is not None and damage_max is not None:
-        return _competitive_damage_cap(
-            attacker, defender, move, random.randint(int(damage_min), int(damage_max))
-        )
-    attack_mod, defend_mod = _combat_modifiers(attacker, defender, move)
-    is_domain = bool(move.get('ultimate_domain')) or _is_domain_move_name(move.get('name'))
-    dmg_mult = move.get('damage_multiplier', move.get('dmg_mult', 1.0))
-    damage = game.calculate_damage(
-        int(attacker['attack'] * dmg_mult), defender['defense'],
-        target_max_hp=target_max_hp,
-        attacker_level=attacker.get('level', 1),
-        defender_level=defender.get('level', 1),
-        attacker_modifiers=attack_mod,
-        defender_modifiers=defend_mod,
+                           target_max_hp: int | None = None,
+                           round_number: int = 1) -> int:
+    """Route every move through the same stat/passive/mitigation/cap pipeline."""
+    if move.get('action') in ('guard', 'dodge'):
+        return 0
+    attack_mod, defend_mod = _combat_modifiers(attacker, defender, move, round_number)
+    multiplier = move.get('damage_multiplier', move.get('dmg_mult', 1.0))
+    if attacker.get('character_id') == 25:
+        phase, sunshine_multiplier = _sunshine_state(round_number)
+        if move.get('escanor_ultimate') and phase != 'peak':
+            return 0
+        try:
+            multiplier = float(multiplier or 1.0) * sunshine_multiplier
+        except (TypeError, ValueError, OverflowError):
+            multiplier = sunshine_multiplier
+    ratio = move.get('damage_cap_ratio', DOMAIN_DAMAGE_CAP_RATIO if move.get('ultimate_domain')
+                     else ESCANOR_PEAK_DAMAGE_CAP_RATIO if attacker.get('character_id') == 25 and
+                     _sunshine_state(round_number)[0] == 'peak' else DEFAULT_DAMAGE_CAP_RATIO)
+    return game.calculate_damage(
+        int(attacker.get('attack', 1)), int(defender.get('defense', 0)),
+        target_max_hp=defender.get('max_hp') or target_max_hp or defender.get('hp', 1),
+        technique_multiplier=multiplier,
+        attacker_level=attacker.get('level', 1), defender_level=defender.get('level', 1),
+        attacker_modifiers=attack_mod, defender_modifiers=defend_mod,
+        damage_cap_ratio=ratio,
     )
-    return _competitive_damage_cap(attacker, defender, move, damage)
 
 def _resolve_move(player: dict, move_input: str):
     """
@@ -704,6 +726,13 @@ def _resolve_move(player: dict, move_input: str):
     Returns (None, error_msg) on failure.
     """
     move_lower = move_input.strip().lower()
+
+    if move_lower in ('guard', 'defend', 'block'):
+        return {'name': 'Guard', 'action': 'guard', 'ce_cost': 0,
+                'damage_multiplier': 0.0, 'description': 'Reduce one incoming hit'}, None
+    if move_lower in ('dodge', 'evade'):
+        return {'name': 'Dodge', 'action': 'dodge', 'ce_cost': 0,
+                'damage_multiplier': 0.0, 'description': 'Attempt a speed-based evasion'}, None
 
     # Basic free attack
     if move_lower in ('attack', 'a', 'basic attack', 'basic'):
@@ -1774,7 +1803,9 @@ async def attack_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
             text += f"🔒 **Move slots full** ({MAX_MOVES}/{MAX_MOVES})\n"
 
         text += f"\n⚡ CE: {player['cursed_energy']}/{player['max_cursed_energy']} [{_energy_bar(player['cursed_energy'], player['max_cursed_energy'])}]"
-        text += "\n\n💡 Use `/a <number>` in battle to attack"
+        text += ("\n\n💡 Use `/a <number>` in battle to attack"
+                 "\n🛡️ `/a guard` reduces one incoming hit; `/a dodge` risks an evasion attempt."
+                 " Both replace your attack.")
         await update.effective_message.reply_text(text, parse_mode='Markdown')
         return
 
@@ -1815,14 +1846,23 @@ async def _handle_pve_move(update, context, player, battle, move_input: str):
             f"❌ {move.get('domain_lock_reason', f'Domain Expansion unlocks at level {DOMAIN_MIN_LEVEL}.')}")
         return
 
+    turn = max(1, int(battle.get('turn', 1)))
+    if move.get('escanor_ultimate') and _sunshine_state(turn)[0] != 'peak':
+        await update.effective_message.reply_text(
+            "☀️ The One is available only during Escanor's short Sunshine peak (rounds 4–5).")
+        return
+    if move.get('escanor_ultimate') and battle.get('escanor_ultimate_used'):
+        await update.effective_message.reply_text("⏳ The One can be unleashed only once in a battle.")
+        return
+
     ce_cost = move.get('ce_cost', move.get('energy_cost', 0))
     if move.get('ultimate_domain') and battle.get('player_hp', player.get('hp', 0)) <= 0:
         await update.effective_message.reply_text("❌ A defeated player cannot activate a domain.")
         return
-    if move.get('ultimate_domain'):
+    if move.get('ultimate_domain') or move.get('escanor_ultimate'):
         remaining = db.get_domain_cooldown(user.id)
         if remaining:
-            await update.effective_message.reply_text(f"⏳ Domain cooldown active: {remaining}s remaining.")
+            await update.effective_message.reply_text(f"⏳ Ultimate cooldown active: {remaining}s remaining.")
             return
     if ce_cost > 0 and not battle.get('unlimited_ce') and player['cursed_energy'] < ce_cost:
         await update.effective_message.reply_text(
@@ -1831,15 +1871,19 @@ async def _handle_pve_move(update, context, player, battle, move_input: str):
         )
         return
 
+    spirit_first = _effective_speed(spirit, turn) > _effective_speed(player, turn)
     initiative_text = ""
-    if battle.get('initiative') == 'spirit':
-        _, player_def_mod = _combat_modifiers(spirit, player)
-        opening_damage = game.calculate_damage(
-            spirit['attack'], player['defense'], target_max_hp=player['max_hp'],
-            defender_modifiers=player_def_mod,
+    if spirit_first:
+        _, player_def_mod = _combat_modifiers(spirit, player, round_number=turn)
+        opening_damage = _calculate_move_damage(
+            spirit, player, {'name': 'Basic Attack', 'damage_multiplier': 1.0},
+            player['max_hp'], turn)
+        opening_damage, defense_text = _apply_tactical_defense(
+            move, opening_damage, player, spirit, turn,
+            incoming_move={'name': 'Basic Attack'}
         )
         battle['player_hp'] = max(0, battle['player_hp'] - opening_damage)
-        initiative_text = f"⚡ Spirit acted first for **{opening_damage}** damage.\n"
+        initiative_text = f"⚡ Spirit acted first for **{opening_damage}** damage. {defense_text}\n"
         if battle['player_hp'] <= 0:
             await _refresh_hud(
                 context, battle.get('hud_message'),
@@ -1856,25 +1900,29 @@ async def _handle_pve_move(update, context, player, battle, move_input: str):
             )
             return
 
-    if move.get('ultimate_domain'):
+    if move.get('ultimate_domain') or move.get('escanor_ultimate'):
         db.set_domain_cooldown(user.id, ULTIMATE_DOMAIN_COOLDOWN_SECONDS)
-        damage = move['damage_override']
-        battle_result = BattleResult.INSTANT_DEFEAT
-        expansion_text = "Ultimate domain confirmed — the enemy is defeated instantly."
+    battle_result = BattleResult.VICTORY
+    if move.get('action') in ('guard', 'dodge'):
+        damage = 0
+        strategy_text = move['name']
+        expansion_text = "You give up your attack to prepare a defensive action."
     else:
-        battle_result = BattleResult.VICTORY
-        damage = _calculate_move_damage(player, spirit, move, spirit['hp'])
+        damage = _calculate_move_damage(player, spirit, move, spirit['max_hp'], turn)
         strategy_multiplier, perfect, black_flash, strategy_text = _strategy_multiplier(
             move, combo=battle['combo']
         )
-        damage = max(1, int(damage * strategy_multiplier))
+        damage = _competitive_damage_cap(
+            player, spirit, move, max(0, int(damage * strategy_multiplier))
+        )
         battle['combo'] += 1
         battle['perfect_moments'] += int(perfect)
         battle['black_flash_moments'] += int(black_flash)
         damage, expansion_text = expansion.combat_effect(user.id, move['name'], damage)
+        damage = _competitive_damage_cap(player, spirit, move, damage)
     battle['result'] = battle_result.value
     action_text = f"🌀 **{move['name']}** — {damage} damage!"
-    if not move.get('ultimate_domain'):
+    if not move.get('ultimate_domain') and move.get('action') not in ('guard', 'dodge'):
         action_text += f" ({strategy_text})"
     if expansion_text:
         action_text += f"\n✨ {expansion_text}"
@@ -1882,11 +1930,10 @@ async def _handle_pve_move(update, context, player, battle, move_input: str):
     if ce_cost > 0 and not battle.get('unlimited_ce'):
         new_ce = db.update_cursed_energy(user.id, -ce_cost)
         player['cursed_energy'] = new_ce
+    if move.get('escanor_ultimate'):
+        battle['escanor_ultimate_used'] = True
 
-    if move.get('instant_defeat'):
-        battle['spirit_hp'] = 0
-    else:
-        battle['spirit_hp'] -= damage
+    battle['spirit_hp'] -= damage
 
     # Spirit defeated
     if battle['spirit_hp'] <= 0:
@@ -1940,7 +1987,7 @@ async def _handle_pve_move(update, context, player, battle, move_input: str):
         return
 
     # A faster spirit already acted before the player; do not attack twice.
-    if battle.get('initiative') == 'spirit':
+    if spirit_first:
         battle['turn'] += 1
         await _refresh_hud(
             context, battle.get('hud_message'),
@@ -1958,10 +2005,11 @@ async def _handle_pve_move(update, context, player, battle, move_input: str):
         return
 
     # Spirit counterattacks after a faster player acts.
-    _, player_def_mod = _combat_modifiers(spirit, player)
-    spirit_damage = game.calculate_damage(spirit['attack'], player['defense'],
-                                          target_max_hp=player['max_hp'],
-                                          defender_modifiers=player_def_mod)
+    spirit_damage = _calculate_move_damage(
+        spirit, player, {'name': 'Basic Attack', 'damage_multiplier': 1.0},
+        player['max_hp'], turn)
+    spirit_damage, defense_text = _apply_tactical_defense(
+        move, spirit_damage, player, spirit, turn)
     battle['player_hp'] -= spirit_damage
     battle['combo'] = 0
     battle['turn'] += 1
@@ -1981,7 +2029,7 @@ async def _handle_pve_move(update, context, player, battle, move_input: str):
         await update.effective_message.reply_text(
             f"💀 **DEFEAT...**\n\n"
             f"{action_text}\n"
-            f"👹 *{spirit['name']}* struck back for {spirit_damage} damage — you fell!\n\n"
+            f"👹 *{spirit['name']}* struck back for {spirit_damage} damage — you fell! {defense_text}\n\n"
             f"{awakening_text}"
             f"🔄 Use /heal to recover.",
             parse_mode='Markdown'
@@ -1998,7 +2046,7 @@ async def _handle_pve_move(update, context, player, battle, move_input: str):
     await update.effective_message.reply_text(
         f"⚔️ **TURN {battle['turn']}**\n\n"
         f"{action_text}\n"
-        f"👹 *{spirit['name']}* counterattacks for {spirit_damage} damage!\n\n"
+        f"👹 *{spirit['name']}* counterattacks for {spirit_damage} damage! {defense_text}\n\n"
         f"❤️ Your HP: {battle['player_hp']}/{player['max_hp']} [{_energy_bar(battle['player_hp'], player['max_hp'])}]\n"
         f"⚡ CE: {refreshed['cursed_energy']}/{player['max_cursed_energy']} [{_energy_bar(refreshed['cursed_energy'], player['max_cursed_energy'])}]\n"
         f"👹 Spirit HP: {battle['spirit_hp']}/{spirit['hp']} [{_energy_bar(battle['spirit_hp'], spirit['hp'])}]\n\n"
@@ -2015,6 +2063,7 @@ async def _handle_bot_battle_move(update, context, player, battle, move_input: s
     battle.setdefault('combo', 0)
     battle.setdefault('perfect_moments', 0)
     battle.setdefault('black_flash_moments', 0)
+    turn = max(1, int(battle.get('turn', 1)))
 
     move, err = _resolve_move(player, move_input)
     if err:
@@ -2024,15 +2073,21 @@ async def _handle_bot_battle_move(update, context, player, battle, move_input: s
         await update.effective_message.reply_text(
             f"❌ {move.get('domain_lock_reason', f'Domain Expansion unlocks at level {DOMAIN_MIN_LEVEL}.')}")
         return
+    if move.get('escanor_ultimate') and _sunshine_state(turn)[0] != 'peak':
+        await update.effective_message.reply_text("☀️ The One is available only during Sunshine's short rounds 4–5 peak.")
+        return
+    if move.get('escanor_ultimate') and battle.get('escanor_ultimate_used'):
+        await update.effective_message.reply_text("⏳ The One can be unleashed only once in a battle.")
+        return
 
     ce_cost = move.get('ce_cost', move.get('energy_cost', 0))
     if move.get('ultimate_domain') and battle.get('player_hp', player.get('hp', 0)) <= 0:
         await update.effective_message.reply_text("❌ A defeated player cannot activate a domain.")
         return
-    if move.get('ultimate_domain'):
+    if move.get('ultimate_domain') or move.get('escanor_ultimate'):
         remaining = db.get_domain_cooldown(user.id)
         if remaining:
-            await update.effective_message.reply_text(f"⏳ Domain cooldown active: {remaining}s remaining.")
+            await update.effective_message.reply_text(f"⏳ Ultimate cooldown active: {remaining}s remaining.")
             return
     if ce_cost > 0 and not battle.get('unlimited_ce') and player['cursed_energy'] < ce_cost:
         await update.effective_message.reply_text(
@@ -2040,22 +2095,49 @@ async def _handle_bot_battle_move(update, context, player, battle, move_input: s
         )
         return
 
-    if move.get('ultimate_domain'):
+    bot_opening = (turn == 1 and battle.get('initiative') == 'bot'
+                   and not battle.get('opening_resolved'))
+    opening_text = ''
+    if bot_opening:
+        opening_damage = _calculate_move_damage(
+            bot_player, player, {'name': 'Basic Attack', 'damage_multiplier': 1.0},
+            player['max_hp'], turn)
+        opening_damage, defense_text = _apply_tactical_defense(
+            move, opening_damage, player, bot_player, turn)
+        battle['player_hp'] = max(0, battle['player_hp'] - opening_damage)
+        battle['opening_resolved'] = True
+        opening_text = f"🤖 Bot opened for {opening_damage} damage. {defense_text}\n"
+        if battle['player_hp'] <= 0:
+            db.update_hp(user.id, 0)
+            db.add_loss(user.id)
+            db.record_battle_statistics(user.id)
+            context.user_data.pop('bot_battle', None)
+            await update.effective_message.reply_text(
+                f"💀 **DEFEAT BY THE BOT!**\n\n{opening_text}You were defeated before your move could resolve.\n"
+                f"🔄 Use /heal and try again!", parse_mode='Markdown')
+            return
+
+    if move.get('ultimate_domain') or move.get('escanor_ultimate'):
         db.set_domain_cooldown(user.id, ULTIMATE_DOMAIN_COOLDOWN_SECONDS)
-        damage = move['damage_override']
-        battle_result = BattleResult.INSTANT_DEFEAT
-        expansion_text = "Ultimate domain confirmed — the bot is defeated instantly."
+    battle_result = BattleResult.VICTORY
+    if move.get('action') in ('guard', 'dodge'):
+        damage = 0
+        strategy_text = move['name']
+        expansion_text = "You give up your attack to prepare a defensive action."
     else:
-        battle_result = BattleResult.VICTORY
-        damage = _calculate_move_damage(player, bot_player, move, bot_player['max_hp'])
+        damage = _calculate_move_damage(player, bot_player, move, bot_player['max_hp'], turn)
         strategy_multiplier, perfect, black_flash, strategy_text = _strategy_multiplier(
             move, combo=battle['combo']
         )
-        damage = max(1, int(damage * strategy_multiplier))
+        damage = _competitive_damage_cap(
+            player, bot_player, move, max(0, int(damage * strategy_multiplier)))
         battle['combo'] += 1
         battle['perfect_moments'] += int(perfect)
         battle['black_flash_moments'] += int(black_flash)
         damage, expansion_text = expansion.combat_effect(user.id, move['name'], damage)
+        damage = _competitive_damage_cap(player, bot_player, move, damage)
+    if move.get('escanor_ultimate'):
+        battle['escanor_ultimate_used'] = True
     battle['result'] = battle_result.value
     action_text = f"🌀 **{move['name']}** — {damage} damage!"
     if not move.get('ultimate_domain'):
@@ -2067,10 +2149,7 @@ async def _handle_bot_battle_move(update, context, player, battle, move_input: s
         new_ce = db.update_cursed_energy(user.id, -ce_cost)
         player['cursed_energy'] = new_ce
 
-    if move.get('instant_defeat'):
-        battle['bot_hp'] = 0
-    else:
-        battle['bot_hp'] -= damage
+    battle['bot_hp'] = max(0, battle['bot_hp'] - damage)
 
     if battle['bot_hp'] <= 0:
         base_reward = max(2000, int(4000 * (player['level'] / 10)))
@@ -2100,6 +2179,7 @@ async def _handle_bot_battle_move(update, context, player, battle, move_input: s
                 'player_hp': player['max_hp'],
                 'bot_hp': next_bot['max_hp'],
                 'initiative': 'bot' if next_bot['speed'] > player['speed'] else 'player',
+                'opening_resolved': False,
                 'started_at': time.time(),
             })
             await _refresh_hud(
@@ -2159,27 +2239,31 @@ async def _handle_bot_battle_move(update, context, player, battle, move_input: s
             db.update_cursed_energy(user.id, updated['max_cursed_energy'] - updated['cursed_energy'])
         return
 
-    # Bot attacks back
-    bot_hp_ratio = battle['bot_hp'] / max(1, bot_player['max_hp'])
-    player_hp_ratio = battle['player_hp'] / max(1, player['max_hp'])
-    if bot_hp_ratio < 0.30:
-        bot_choice = 'defend' if random.random() < 0.55 else 'attack'
-    elif player_hp_ratio < 0.25:
-        bot_choice = 'attack'
-    elif bot_player['cursed_energy'] < 20:
-        bot_choice = 'attack'
-    else:
-        bot_choice = random.choice(['attack', 'attack', 'attack', 'defend'])
-    if bot_choice == 'attack':
-        bot_dmg = int(_calculate_move_damage(
-            bot_player, player, {'name': 'Basic Attack', 'damage_multiplier': 1.0}, player['max_hp']
-        ) * BOT_DAMAGE_MULTIPLIER)
-        bot_dmg = max(1, bot_dmg)
-        bot_text = f"🤖 Bot used **Basic Attack** for {bot_dmg} damage!"
-    else:
+    # A faster bot has already spent this round's action on its opening strike.
+    if bot_opening:
         bot_dmg = 0
-        bot_text = "🤖 Bot defended — no damage!"
-
+        bot_text = "🤖 The bot has used its initiative for this round."
+    else:
+        bot_hp_ratio = battle['bot_hp'] / max(1, bot_player['max_hp'])
+        player_hp_ratio = battle['player_hp'] / max(1, player['max_hp'])
+        if bot_hp_ratio < 0.30:
+            bot_choice = 'defend' if random.random() < 0.55 else 'attack'
+        elif player_hp_ratio < 0.25:
+            bot_choice = 'attack'
+        elif bot_player['cursed_energy'] < 20:
+            bot_choice = 'attack'
+        else:
+            bot_choice = random.choice(['attack', 'attack', 'attack', 'defend'])
+        if bot_choice == 'attack':
+            bot_dmg = _calculate_move_damage(
+                bot_player, player, {'name': 'Basic Attack', 'damage_multiplier': 1.0},
+                player['max_hp'], turn)
+            bot_dmg, defense_text = _apply_tactical_defense(
+                move, bot_dmg, player, bot_player, turn)
+            bot_text = f"🤖 Bot used **Basic Attack** for {bot_dmg} damage. {defense_text}"
+        else:
+            bot_dmg = 0
+            bot_text = "🤖 Bot defended — no damage!"
     battle['player_hp'] -= bot_dmg
     battle['combo'] = 0
     battle['turn'] += 1
@@ -2247,7 +2331,15 @@ async def _handle_pvp_move(update, context, player, battle, move_input: str):
         await update.effective_message.reply_text(
             f"❌ {move.get('domain_lock_reason', f'Domain Expansion unlocks at level {DOMAIN_MIN_LEVEL}.')}")
         return
-    if move.get('ultimate_domain'):
+    round_number = max(1, int(battle.get('round', 1)))
+    if move.get('escanor_ultimate') and _sunshine_state(round_number)[0] != 'peak':
+        await update.effective_message.reply_text("☀️ The One is available only during the short Sunshine peak (rounds 4–5).")
+        return
+    escanor_used_key = 'p1_escanor_used' if is_p1 else 'p2_escanor_used'
+    if move.get('escanor_ultimate') and battle.get(escanor_used_key):
+        await update.effective_message.reply_text("⏳ The One can be unleashed only once in a PvP battle.")
+        return
+    if move.get('ultimate_domain') or move.get('escanor_ultimate'):
         hp_key = 'player1_hp' if is_p1 else 'player2_hp'
         ce_key = 'player1_ce' if is_p1 else 'player2_ce'
         if battle.get(hp_key, 0) <= 0:
@@ -2255,7 +2347,7 @@ async def _handle_pvp_move(update, context, player, battle, move_input: str):
             return
         cooldown = db.get_domain_cooldown(user.id)
         if cooldown:
-            await update.effective_message.reply_text(f"⏳ Your domain is on cooldown for {cooldown}s.")
+            await update.effective_message.reply_text(f"⏳ Your ultimate is on cooldown for {cooldown}s.")
             return
         ce_cost = move.get('ce_cost', move.get('energy_cost', 0))
         if ce_cost > battle.get(ce_key, 0):
@@ -2303,70 +2395,112 @@ async def _resolve_pvp_round(update, context, battle, p1, p2, p1_tag, p2_tag):
         defender_max_hp = battle['player2_max_hp'] if attacker is p1 else battle['player1_max_hp']
         move, _ = _resolve_move(attacker, move_name)
         if not move:
-            dmg = _calculate_move_damage(
-                attacker, defender, {'name': 'Basic Attack', 'damage_multiplier': 1.0},
-                defender_max_hp)
-            return dmg, 0, "⚔️ Basic Attack", False
-        ce_cost = move.get('ce_cost', move.get('energy_cost', 0))
+            move = {'name': 'Basic Attack', 'damage_multiplier': 1.0, 'ce_cost': 0}
+        ce_cost = max(0, int(move.get('ce_cost', move.get('energy_cost', 0)) or 0))
         if ce_cost > ce:
-            dmg = _calculate_move_damage(
-                attacker, defender, {'name': 'Basic Attack', 'damage_multiplier': 1.0},
-                defender_max_hp)
-            return dmg, 0, "⚔️ Basic Attack *(no CE — fell back)*", False
-        if move.get('ultimate_domain'):
-            db.set_domain_cooldown(attacker['user_id'], ULTIMATE_DOMAIN_COOLDOWN_SECONDS)
-            return move['damage_override'], ce_cost, f"🌀 {move['name']} — INSTANT DEFEAT", True
-        dmg = _calculate_move_damage(attacker, defender, move, defender_max_hp)
-        dmg, expansion_text = expansion.combat_effect(attacker['user_id'], move['name'], dmg)
-        label = f"🌀 {move['name']}"
-        if expansion_text:
-            label += f" — {expansion_text}"
-        return dmg, ce_cost, label, False
+            move = {'name': 'Basic Attack', 'damage_multiplier': 1.0, 'ce_cost': 0}
+            return _calculate_move_damage(attacker, defender, move, defender_max_hp, rnd), 0, move
+        if move.get('action') in ('guard', 'dodge'):
+            return 0, 0, move
+        damage = _calculate_move_damage(attacker, defender, move, defender_max_hp, rnd)
+        return damage, ce_cost, move
 
-    p1_dmg, p1_ce_used, p1_label, p1_instant = _calc(p1, p2, p1_move, p1_ce)
-    p2_dmg, p2_ce_used, p2_label, p2_instant = _calc(p2, p1, p2_move, p2_ce)
-    p1_obj, _ = _resolve_move(p1, p1_move)
-    p2_obj, _ = _resolve_move(p2, p2_move)
+    p1_raw, p1_ce_used, p1_obj = _calc(p1, p2, p1_move, p1_ce)
+    p2_raw, p2_ce_used, p2_obj = _calc(p2, p1, p2_move, p2_ce)
     p1_obj = p1_obj or {'name': 'Basic Attack', 'damage_multiplier': 1.0}
     p2_obj = p2_obj or {'name': 'Basic Attack', 'damage_multiplier': 1.0}
-    p1_strategy = _strategy_multiplier(p1_obj, p2_obj, int(battle.get('p1_combo', 0) or 0))
-    p2_strategy = _strategy_multiplier(p2_obj, p1_obj, int(battle.get('p2_combo', 0) or 0))
-    if p1_instant:
-        p1_strategy = (1.0, False, False, 'Domain')
-    if p2_instant:
-        p2_strategy = (1.0, False, False, 'Domain')
-    if not p1_instant:
-        p1_dmg = max(1, int(p1_dmg * p1_strategy[0]))
-        p1_label += f" ({p1_strategy[3]})"
-    if not p2_instant:
-        p2_dmg = max(1, int(p2_dmg * p2_strategy[0]))
-        p2_label += f" ({p2_strategy[3]})"
-    p1_combo = int(battle.get('p1_combo', 0) or 0) + (0 if p1_instant else 1)
-    p2_combo = int(battle.get('p2_combo', 0) or 0) + (0 if p2_instant else 1)
+    p1_is_defense = p1_obj.get('action') in ('guard', 'dodge')
+    p2_is_defense = p2_obj.get('action') in ('guard', 'dodge')
+    interrupted = (1.0, False, False, 'Interrupted before acting')
+    p1_strategy = interrupted
+    p2_strategy = interrupted
+    p1_expansion_text = p2_expansion_text = ''
+    p1_defense_text = p2_defense_text = ''
+    p1_dmg = p2_dmg = 0
+    p1_first = _effective_speed(p1, rnd) >= _effective_speed(p2, rnd)
+    p1_acted = p2_acted = False
 
-    # Faster combatant acts first. A fatal first hit prevents the defeated
-    # combatant's pending move from being delivered.
-    p1_first = p1.get('speed', 10) >= p2.get('speed', 10)
+    def _perform_attack(attacker, defender, attack_obj, defend_obj, raw_damage, combo):
+        if attack_obj.get('action') in ('guard', 'dodge'):
+            return 0, (1.0, False, False, attack_obj['name']), '', ''
+        counter_move = defend_obj if defend_obj.get('action') not in ('guard', 'dodge') else None
+        strategy = _strategy_multiplier(attack_obj, counter_move, combo)
+        damage = _competitive_damage_cap(
+            attacker, defender, attack_obj, max(0, int(raw_damage * strategy[0])))
+        extra_text = ''
+        if damage > 0:
+            damage, extra_text = expansion.combat_effect(
+                attacker['user_id'], attack_obj['name'], damage)
+            damage = _competitive_damage_cap(attacker, defender, attack_obj, damage)
+        damage, defense_text = _apply_tactical_defense(
+            defend_obj, damage, defender, attacker, rnd, incoming_move=attack_obj)
+        return damage, strategy, extra_text, defense_text
+
     if p1_first:
-        p2_hp = 0 if p1_instant else max(0, p2_hp - p1_dmg)
+        p1_acted = True
+        p1_dmg, p1_strategy, p1_expansion_text, p1_defense_text = _perform_attack(
+            p1, p2, p1_obj, p2_obj, p1_raw, int(battle.get('p1_combo', 0) or 0))
+        p2_hp = max(0, p2_hp - p1_dmg)
         if p2_hp <= 0:
-            p2_dmg, p2_ce_used, p2_label = 0, 0, f"{p2_label} — defeated before acting"
-            p1_hp = p1_hp
+            p2_acted = False
+            p2_ce_used = 0
+            p2_obj = dict(p2_obj, interrupted=True)
         else:
-            p1_hp = 0 if p2_instant else max(0, p1_hp - p2_dmg)
+            p2_acted = True
+            p2_dmg, p2_strategy, p2_expansion_text, p2_defense_text = _perform_attack(
+                p2, p1, p2_obj, p1_obj, p2_raw, int(battle.get('p2_combo', 0) or 0))
+            p1_hp = max(0, p1_hp - p2_dmg)
     else:
-        p1_hp = 0 if p2_instant else max(0, p1_hp - p2_dmg)
+        p2_acted = True
+        p2_dmg, p2_strategy, p2_expansion_text, p2_defense_text = _perform_attack(
+            p2, p1, p2_obj, p1_obj, p2_raw, int(battle.get('p2_combo', 0) or 0))
+        p1_hp = max(0, p1_hp - p2_dmg)
         if p1_hp <= 0:
-            p1_dmg, p1_ce_used, p1_label = 0, 0, f"{p1_label} — defeated before acting"
-            p2_hp = p2_hp
+            p1_acted = False
+            p1_ce_used = 0
+            p1_obj = dict(p1_obj, interrupted=True)
         else:
-            p2_hp = 0 if p1_instant else max(0, p2_hp - p1_dmg)
-    p1_ce = max(0, p1_ce - p1_ce_used)
-    p2_ce = max(0, p2_ce - p2_ce_used)
+            p1_acted = True
+            p1_dmg, p1_strategy, p1_expansion_text, p1_defense_text = _perform_attack(
+                p1, p2, p1_obj, p2_obj, p1_raw, int(battle.get('p1_combo', 0) or 0))
+            p2_hp = max(0, p2_hp - p1_dmg)
+
+    p1_ce = max(0, p1_ce - p1_ce_used) if p1_acted else p1_ce
+    p2_ce = max(0, p2_ce - p2_ce_used) if p2_acted else p2_ce
+    if p1_acted and (p1_obj.get('ultimate_domain') or p1_obj.get('escanor_ultimate')):
+        db.set_domain_cooldown(p1['user_id'], ULTIMATE_DOMAIN_COOLDOWN_SECONDS)
+    if p1_acted and p1_obj.get('escanor_ultimate'):
+        db.mark_pvp_escanor_used(battle_id, p1['user_id'])
+    if p2_acted and (p2_obj.get('ultimate_domain') or p2_obj.get('escanor_ultimate')):
+        db.set_domain_cooldown(p2['user_id'], ULTIMATE_DOMAIN_COOLDOWN_SECONDS)
+    if p2_acted and p2_obj.get('escanor_ultimate'):
+        db.mark_pvp_escanor_used(battle_id, p2['user_id'])
+
+    p1_combo = int(battle.get('p1_combo', 0) or 0) + int(p1_acted and not p1_is_defense)
+    p2_combo = int(battle.get('p2_combo', 0) or 0) + int(p2_acted and not p2_is_defense)
     if p1_hp < battle['player1_hp']:
         p1_combo = 0
     if p2_hp < battle['player2_hp']:
         p2_combo = 0
+
+    p1_label = f"🌀 {p1_obj['name']}"
+    p2_label = f"🌀 {p2_obj['name']}"
+    if p1_obj.get('interrupted'):
+        p1_label += ' — defeated before acting'
+    elif not p1_is_defense:
+        p1_label += f" ({p1_strategy[3]})"
+    if p2_obj.get('interrupted'):
+        p2_label += ' — defeated before acting'
+    elif not p2_is_defense:
+        p2_label += f" ({p2_strategy[3]})"
+    if p1_defense_text:
+        p1_label += f" — {p1_defense_text}"
+    if p2_defense_text:
+        p2_label += f" — {p2_defense_text}"
+    if p1_expansion_text:
+        p1_label += f" — {p1_expansion_text}"
+    if p2_expansion_text:
+        p2_label += f" — {p2_expansion_text}"
 
     result_text = (
         f"━━━━━━━━━━━━━━━━━━━━━\n"
@@ -2674,21 +2808,22 @@ def _build_bot_opponent(player: dict, wave: int, strong: bool = False) -> dict:
         bot_character_id = random.choice(elite_rivals)
     else:
         bot_character_id = 1
-    bot_max_hp = max(1, int(min(player['max_hp'], player['max_hp'] * .80) * scale))
+    bot_max_hp = max(1, min(STAT_CAPS['max_hp'], int(min(player['max_hp'], player['max_hp'] * .80) * scale)))
+    bot_max_ce = max(1, min(STAT_CAPS['max_cursed_energy'], int(player['max_cursed_energy'] * BOT_CE_MULTIPLIER * scale)))
     return {
         'user_id': -wave,
         'display_name': f'🤖 Bot Opponent {wave}',
         'username': f'bot_{wave}',
         'character_id': bot_character_id,
-        'level': player['level'],
+        'level': max(1, min(MAX_LEVEL, int(player.get('level', 1) or 1))),
         'rank': player['rank'],
         'hp': bot_max_hp,
         'max_hp': bot_max_hp,
-        'cursed_energy': max(1, int(player['max_cursed_energy'] * BOT_CE_MULTIPLIER * scale)),
-        'max_cursed_energy': max(1, int(player['max_cursed_energy'] * BOT_CE_MULTIPLIER * scale)),
-        'attack': max(1, int(player['attack'] * BOT_ATTACK_MULTIPLIER * scale)),
-        'defense': max(0, int(player['defense'] * BOT_DEFENSE_MULTIPLIER * scale)),
-        'speed': max(1, int(player['speed'] * BOT_SPEED_MULTIPLIER * scale)),
+        'cursed_energy': bot_max_ce,
+        'max_cursed_energy': bot_max_ce,
+        'attack': max(1, min(STAT_CAPS['attack'], int(player['attack'] * BOT_ATTACK_MULTIPLIER * scale))),
+        'defense': max(0, min(STAT_CAPS['defense'], int(player['defense'] * BOT_DEFENSE_MULTIPLIER * scale))),
+        'speed': max(1, min(STAT_CAPS['speed'], int(player['speed'] * BOT_SPEED_MULTIPLIER * scale))),
         'wins': 12, 'losses': 88, 'win_rate': 12.0,
         'techniques': [],
     }
@@ -2722,18 +2857,11 @@ async def pvp_bot_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
     # Legacy assertion token: bot_starts = random.choice([True, False])
     # Initiative itself is now deterministic and speed-based.
     bot_starts = bot_player['speed'] > player['speed']
-    opening_text = ""
     opening_player_hp = player['hp']
     if bot_starts:
-        opening_damage = int(_calculate_move_damage(
-            bot_player, player, {'name': 'Basic Attack', 'damage_multiplier': 1.0}, player['max_hp']
-        ) * BOT_DAMAGE_MULTIPLIER)
-        opening_damage = max(1, opening_damage)
-        opening_player_hp = max(0, player['hp'] - opening_damage)
-        db.update_hp(user.id, opening_player_hp)
         opening_text = (
             f"\n⚡ Initiative: **Bot**\n"
-            f"🤖 The bot opens with a basic attack for **{opening_damage}** damage.\n"
+            f"🤖 The bot will strike first; use `/a guard` or `/a dodge` to counter.\n"
         )
     else:
         opening_text = "\n⚡ Initiative: **You**\nYou have the opening move.\n"
@@ -2748,7 +2876,7 @@ async def pvp_bot_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         'bot_char': db.get_character(bot_player['character_id']),
         'turn': 1,
         'player_hp': opening_player_hp,
-        # Initialization only: a bot never starts above the player's current HP.
+        'opening_resolved': False,
         'bot_hp': min(bot_player['max_hp'], player['hp']),
         'initiative': 'bot' if bot_starts else 'player',
         'started_at': time.time(),
@@ -5083,27 +5211,33 @@ async def debug_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
         if not char_a or not char_b:
             warn("Could not load characters for simulation — skipped.")
         else:
-            # Headless simulation: pick first attack from each character
-            def _sim_damage(attacker: dict, defender: dict, dmg_mult: float) -> int:
-                raw = max(1, int(attacker['attack'] * dmg_mult))
-                reduction = max(0, min(0.75, defender['defense'] / (defender['defense'] + 100)))
-                return max(1, int(raw * (1 - reduction)))
+            # Headless simulation uses the live damage/passive/cap pipeline.
+            def _sim_damage(attacker: dict, defender: dict, dmg_mult: float,
+                            name: str = 'Basic Attack', domain: bool = False,
+                            round_number: int = 1) -> int:
+                return _calculate_move_damage(
+                    attacker, defender,
+                    {'name': name, 'damage_multiplier': dmg_mult,
+                     'ultimate_domain': domain,
+                     'damage_cap_ratio': DOMAIN_DAMAGE_CAP_RATIO if domain else DEFAULT_DAMAGE_CAP_RATIO},
+                    defender.get('max_hp', defender.get('hp', 1)), round_number)
 
             a_atk = char_a['attacks'][0] if char_a.get('attacks') else None
             b_atk = char_b['attacks'][0] if char_b.get('attacks') else None
 
             if a_atk:
-                dmg_a = _sim_damage(a, b, a_atk.get('dmg_mult', 2.0))
+                dmg_a = _sim_damage(a, b, a_atk.get('dmg_mult', 2.0), a_atk.get('name', 'Attack'))
                 ok(f"  {a['display_name']} → '{a_atk['name']}' deals ~{dmg_a} dmg to {b['display_name']}")
             if b_atk:
-                dmg_b = _sim_damage(b, a, b_atk.get('dmg_mult', 2.0))
+                dmg_b = _sim_damage(b, a, b_atk.get('dmg_mult', 2.0), b_atk.get('name', 'Attack'))
                 ok(f"  {b['display_name']} → '{b_atk['name']}' deals ~{dmg_b} dmg to {a['display_name']}")
 
             # Check domain expansion attacks specifically
             for char, player in [(char_a, a), (char_b, b)]:
                 for atk in (char.get('attacks') or []):
                     if 'domain' in atk['name'].lower() or 'expansion' in atk['name'].lower():
-                        de_dmg = _sim_damage(player, b if player is a else a, atk.get('dmg_mult', 3.5))
+                        de_dmg = _sim_damage(player, b if player is a else a,
+                                             atk.get('dmg_mult', 3.5), atk.get('name', 'Domain'), True)
                         ok(f"  Domain: '{atk['name']}' → ~{de_dmg} dmg (CE cost {atk.get('ce_cost','?')})")
 
             # Multi-round simulation
@@ -5129,8 +5263,10 @@ async def debug_command(update: Update, context: ContextTypes.DEFAULT_TYPE):
 
                 atk_a = _best_atk(attacks_a, ce_a)
                 atk_b = _best_atk(attacks_b, ce_b)
-                d_a_to_b = _sim_damage(a, b, atk_a['dmg_mult'])
-                d_b_to_a = _sim_damage(b, a, atk_b['dmg_mult'])
+                d_a_to_b = _sim_damage(a, b, atk_a['dmg_mult'], atk_a.get('name', 'Attack'),
+                                        _is_domain_move_name(atk_a.get('name')), sim_rounds)
+                d_b_to_a = _sim_damage(b, a, atk_b['dmg_mult'], atk_b.get('name', 'Attack'),
+                                        _is_domain_move_name(atk_b.get('name')), sim_rounds)
                 hp_b = max(0, hp_b - d_a_to_b)
                 hp_a = max(0, hp_a - d_b_to_a)
                 ce_a = max(0, ce_a - atk_a.get('ce_cost', 0))

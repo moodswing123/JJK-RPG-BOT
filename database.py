@@ -12,7 +12,8 @@ from datetime import datetime, timedelta
 from typing import Optional, Dict, List, Any
 from config import (
     POSTGRES_URL, LEVEL_GAIN_ATK, LEVEL_GAIN_DEF,
-    LEVEL_GAIN_SPD, LEVEL_GAIN_HP, LEVEL_GAIN_CE, MAX_LEVEL
+    LEVEL_GAIN_SPD, LEVEL_GAIN_HP, LEVEL_GAIN_CE, MAX_LEVEL,
+    STAT_CAPS, xp_required_for_level
 )
 
 
@@ -48,6 +49,7 @@ class Database:
         self._migrate_ancient_scroll_collection()
         self._migrate_battle_balance_and_new_content()
         self._migrate_level_stat_caps()
+        self._migrate_roster_move_balance()
 
     @contextmanager
     def _conn(self):
@@ -61,6 +63,14 @@ class Database:
             raise
         finally:
             conn.close()
+
+    @staticmethod
+    def _safe_bonus(value) -> int:
+        """Parse a nonnegative persisted bonus without allowing bad JSON to break startup."""
+        try:
+            return max(0, min(2_147_483_647, int(value or 0)))
+        except (TypeError, ValueError, OverflowError):
+            return 0
 
     def _init_db(self):
         with self._conn() as conn:
@@ -109,7 +119,8 @@ class Database:
                     best_combo INTEGER DEFAULT 0,
                     perfect_moments INTEGER DEFAULT 0,
                     black_flash_moments INTEGER DEFAULT 0,
-                    endgame_last_played TEXT
+                    endgame_last_played TEXT,
+                    stat_bonuses TEXT DEFAULT '{}'
                 )
             """)
             for column, definition in (
@@ -121,6 +132,7 @@ class Database:
                 ('perfect_moments', 'INTEGER DEFAULT 0'),
                 ('black_flash_moments', 'INTEGER DEFAULT 0'),
                 ('endgame_last_played', 'TEXT'),
+                ('stat_bonuses', "TEXT DEFAULT '{}'"),
                 ('vows', "TEXT DEFAULT '[]'"),
                 ('shikigami', "TEXT DEFAULT '[]'"),
                 ('cosmetics', "TEXT DEFAULT '[]'"),
@@ -253,6 +265,8 @@ class Database:
                     p2_perfects INTEGER DEFAULT 0,
                     p1_black_flashes INTEGER DEFAULT 0,
                     p2_black_flashes INTEGER DEFAULT 0,
+                    p1_escanor_used BOOLEAN NOT NULL DEFAULT FALSE,
+                    p2_escanor_used BOOLEAN NOT NULL DEFAULT FALSE,
                     status      TEXT DEFAULT 'active',
                     first_attacker BIGINT,
                     created_at  TEXT
@@ -262,6 +276,8 @@ class Database:
                 ('p1_combo', 'INTEGER DEFAULT 0'), ('p2_combo', 'INTEGER DEFAULT 0'),
                 ('p1_perfects', 'INTEGER DEFAULT 0'), ('p2_perfects', 'INTEGER DEFAULT 0'),
                 ('p1_black_flashes', 'INTEGER DEFAULT 0'), ('p2_black_flashes', 'INTEGER DEFAULT 0'),
+                ('p1_escanor_used', 'BOOLEAN NOT NULL DEFAULT FALSE'),
+                ('p2_escanor_used', 'BOOLEAN NOT NULL DEFAULT FALSE'),
             ):
                 conn.execute(f"ALTER TABLE pvp_battles ADD COLUMN IF NOT EXISTS {column} {definition}")
             conn.execute("""
@@ -1015,9 +1031,188 @@ class Database:
                 )
                 FROM characters c WHERE p.character_id=c.id""")
 
+    def _migrate_roster_move_balance(self):
+        """Normalize every roster move after legacy seed migrations have run.
+
+        This preserves player accounts, owned characters, currencies, and
+        inventory; only shared character/technique catalog balance is changed.
+        Values are a provisional balance pass based on the existing roster and
+        the partial anime research documented with this update.
+        """
+        move_scales = {
+            1: (1.45, 2.15, 2.25), 2: (1.45, 2.05, 2.45),
+            3: (1.40, 2.00, 2.30), 4: (1.70, 1.65, 2.75, 2.45),
+            5: (1.80, 2.15, 2.45, 2.65, 2.00, 2.50),
+            6: (1.70, 2.00, 2.60), 7: (1.55, 2.00, 2.40),
+            8: (1.55, 2.10, 2.35), 9: (1.70, 2.00, 2.40),
+            10: (1.75, 2.00, 2.55), 11: (1.60, 2.10, 2.45),
+            12: (1.40, 1.95, 2.35), 13: (1.45, 1.90, 2.25),
+            14: (1.80, 2.10, 2.55), 15: (1.75, 2.10, 2.60),
+            16: (1.65, 1.95, 2.50), 17: (1.55, 1.85, 2.35),
+            18: (1.20, 1.55, 1.90), 19: (1.10, 1.45, 1.80),
+            20: (1.65, 2.00, 2.30), 21: (1.20, 1.50, 1.80),
+            22: (1.50, 1.90, 2.30),
+            23: (1.95, 2.30, 2.60, 2.70, 2.15, 2.55),
+            24: (1.75, 2.10, 2.55), 25: (1.75, 2.35, 2.70),
+        }
+        domain_slots = {2: {2}, 4: {4}, 5: {6}, 7: {3},
+                        10: {3}, 14: {3}, 15: {3}, 16: {3}, 23: {6}}
+        with self._conn() as conn:
+            rows = conn.execute("SELECT id, attacks FROM characters ORDER BY id").fetchall()
+            for row in rows:
+                character_id = int(row['id'])
+                scales = move_scales.get(character_id)
+                if not scales:
+                    continue
+                try:
+                    attacks = row.get('attacks') or []
+                    if isinstance(attacks, str):
+                        attacks = json.loads(attacks)
+                    if not isinstance(attacks, list):
+                        continue
+                except (TypeError, ValueError):
+                    continue
+                normalized = []
+                for index, attack in enumerate(attacks):
+                    if not isinstance(attack, dict):
+                        continue
+                    move = dict(attack)
+                    try:
+                        move_num = int(move.get('num', index + 1))
+                    except (TypeError, ValueError, OverflowError):
+                        move_num = index + 1
+                    multiplier = scales[move_num - 1] if 1 <= move_num <= len(scales) else 1.5
+                    try:
+                        ce_cost = max(0, min(1500, int(move.get('ce_cost', 0) or 0)))
+                    except (TypeError, ValueError, OverflowError):
+                        ce_cost = 0
+                    move['num'] = move_num
+                    move['dmg_mult'] = multiplier
+                    move['ce_cost'] = ce_cost
+                    # Old records contained damage overrides/min-max ranges that
+                    # bypassed the shared combat calculation. Remove them.
+                    for obsolete in ('damage_min', 'damage_max', 'damage_override',
+                                     'instant_defeat', 'one_hit_kill'):
+                        move.pop(obsolete, None)
+                    if character_id == 1 and move_num == 3:
+                        move['name'] = 'Focused Follow-Up'
+                        move['effect'] = 'A committed close-range strike.'
+                    is_domain = move_num in domain_slots.get(character_id, set())
+                    if is_domain and 'domain' not in str(move.get('name', '')).lower():
+                        move['name'] = f"Domain Expansion: {move.get('name', 'Innate Domain')}"
+                    if is_domain:
+                        move['description'] = (
+                            f"Domain Expansion — {multiplier:.2f}x damage; "
+                            f"costs {ce_cost} CE. Guard can blunt the hit; domain counterplay applies."
+                        )
+                    elif character_id == 25 and move_num == 3:
+                        move['name'] = 'The One: Ultimate'
+                        move['description'] = (
+                            f"Sunshine peak finisher — {multiplier:.2f}x damage. "
+                            "Usable only on rounds 4–5, once per battle; exhaustion follows. "
+                            "Guard and dodge remain effective."
+                        )
+                    else:
+                        move['description'] = (
+                            f"{multiplier:.2f}x damage; costs {ce_cost} CE. "
+                            "Guard can reduce damage; a timed dodge may evade it."
+                        )
+                    normalized.append(move)
+                conn.execute("UPDATE characters SET attacks=%s WHERE id=%s",
+                             (json.dumps(normalized), character_id))
+            conn.execute("""UPDATE techniques SET
+                damage_multiplier=LEAST(2.8,GREATEST(0.8,COALESCE(damage_multiplier,1.0))),
+                energy_cost=LEAST(1500,GREATEST(0,COALESCE(energy_cost,0)))""")
+            conn.execute("""UPDATE techniques SET description=
+                'Telegraphed technique with bounded damage; guard or dodge can counter it.'
+                WHERE LOWER(COALESCE(description,'')) LIKE '%instant defeat%'
+                   OR LOWER(COALESCE(description,'')) LIKE '%one-hit kill%'""")
+
     def _migrate_level_stat_caps(self):
-        """Clamp legacy/imported stats to the equipped character's level curve."""
+        """Idempotently enforce global stat invariants and the new XP curve."""
+        with self._conn() as conn:
+            conn.execute(f"""UPDATE players SET
+                level=LEAST({MAX_LEVEL}, GREATEST(1, COALESCE(level, 1))),
+                post_cap_steps=0,
+                attack=LEAST({STAT_CAPS['attack']}, GREATEST(1, COALESCE(attack, 1))),
+                defense=LEAST({STAT_CAPS['defense']}, GREATEST(0, COALESCE(defense, 0))),
+                speed=LEAST({STAT_CAPS['speed']}, GREATEST(1, COALESCE(speed, 1))),
+                max_hp=LEAST({STAT_CAPS['max_hp']}, GREATEST(1, COALESCE(max_hp, 1))),
+                max_cursed_energy=LEAST({STAT_CAPS['max_cursed_energy']},
+                    GREATEST(1, COALESCE(max_cursed_energy, 1))),
+                hp=LEAST(LEAST({STAT_CAPS['max_hp']}, GREATEST(1, COALESCE(max_hp, 1))),
+                    GREATEST(0, COALESCE(hp, 0))),
+                cursed_energy=LEAST(LEAST({STAT_CAPS['max_cursed_energy']},
+                    GREATEST(1, COALESCE(max_cursed_energy, 1))),
+                    GREATEST(0, COALESCE(cursed_energy, 0)))""")
+            conn.execute(f"""UPDATE characters SET
+                attack=LEAST({STAT_CAPS['attack']},GREATEST(1,COALESCE(attack,1))),
+                defense=LEAST({STAT_CAPS['defense']},GREATEST(0,COALESCE(defense,0))),
+                speed=LEAST({STAT_CAPS['speed']},GREATEST(1,COALESCE(speed,1))),
+                max_hp=LEAST({STAT_CAPS['max_hp']},GREATEST(1,COALESCE(max_hp,1))),
+                max_ce=LEAST({STAT_CAPS['max_cursed_energy']},GREATEST(1,COALESCE(max_ce,1)))""")
+            conn.execute(f"""UPDATE pvp_battles SET
+                player1_max_hp=LEAST({STAT_CAPS['max_hp']},GREATEST(1,COALESCE(player1_max_hp,1))),
+                player2_max_hp=LEAST({STAT_CAPS['max_hp']},GREATEST(1,COALESCE(player2_max_hp,1))),
+                player1_hp=LEAST(LEAST({STAT_CAPS['max_hp']},GREATEST(1,COALESCE(player1_max_hp,1))),
+                    GREATEST(0,COALESCE(player1_hp,0))),
+                player2_hp=LEAST(LEAST({STAT_CAPS['max_hp']},GREATEST(1,COALESCE(player2_max_hp,1))),
+                    GREATEST(0,COALESCE(player2_hp,0))),
+                player1_max_ce=LEAST({STAT_CAPS['max_cursed_energy']},GREATEST(1,COALESCE(player1_max_ce,1))),
+                player2_max_ce=LEAST({STAT_CAPS['max_cursed_energy']},GREATEST(1,COALESCE(player2_max_ce,1))),
+                player1_ce=LEAST(LEAST({STAT_CAPS['max_cursed_energy']},GREATEST(1,COALESCE(player1_max_ce,1))),
+                    GREATEST(0,COALESCE(player1_ce,0))),
+                player2_ce=LEAST(LEAST({STAT_CAPS['max_cursed_energy']},GREATEST(1,COALESCE(player2_max_ce,1))),
+                    GREATEST(0,COALESCE(player2_ce,0)))""")
+            for field, cap in STAT_CAPS.items():
+                constraint = f"players_{field}_hard_cap"
+                conn.execute(f"""DO $$ BEGIN
+                    IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname='{constraint}') THEN
+                        ALTER TABLE players ADD CONSTRAINT {constraint}
+                        CHECK ({field} >= {0 if field == 'defense' else 1} AND {field} <= {cap});
+                    END IF;
+                END $$;""")
+            conn.execute("""DO $$ BEGIN
+                IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname='players_hp_within_max') THEN
+                    ALTER TABLE players ADD CONSTRAINT players_hp_within_max
+                    CHECK (hp >= 0 AND hp <= max_hp);
+                END IF;
+                IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname='players_ce_within_max') THEN
+                    ALTER TABLE players ADD CONSTRAINT players_ce_within_max
+                    CHECK (cursed_energy >= 0 AND cursed_energy <= max_cursed_energy);
+                END IF;
+                IF NOT EXISTS (SELECT 1 FROM pg_constraint WHERE conname='players_level_within_combat_cap') THEN
+                    ALTER TABLE players ADD CONSTRAINT players_level_within_combat_cap
+                    CHECK (level >= 1 AND level <= 100);
+                END IF;
+            END $$;""")
+            conn.execute("UPDATE players SET xp=GREATEST(0,COALESCE(xp,0))")
         for player in self.get_all_players():
+            # Existing deployments stored equipment and direct upgrades in the
+            # live stat columns. Convert only the unexplained excess into
+            # durable bonuses before recomputing, so account progress survives.
+            limits = self._level_stat_limits(player)
+            artifacts = self.get_equipped_artifacts(player['user_id'])
+            artifact_bonus = {'attack': 0, 'defense': 0}
+            for item in artifacts:
+                try:
+                    effect = json.loads(item.get('effect') or '{}')
+                except (TypeError, ValueError):
+                    effect = {}
+                for stat in artifact_bonus:
+                    artifact_bonus[stat] += self._safe_bonus(effect.get(stat, 0))
+            bonuses = player.get('stat_bonuses') or {}
+            for stat in ('attack', 'defense', 'speed', 'max_hp', 'max_cursed_energy'):
+                legacy_excess = max(0, int(player.get(stat) or 0) - limits[stat] - artifact_bonus.get(stat, 0))
+                if not isinstance(bonuses, dict):
+                    bonuses = {}
+                bonuses[stat] = max(self._safe_bonus(bonuses.get(stat, 0)), legacy_excess)
+            with self._conn() as conn:
+                conn.execute("UPDATE players SET stat_bonuses=%s WHERE user_id=%s",
+                             (json.dumps(bonuses), player['user_id']))
+            with self._conn() as conn:
+                conn.execute("UPDATE players SET xp_needed=%s WHERE user_id=%s",
+                             (xp_required_for_level(player['level']), player['user_id']))
             self.recalc_player(player['user_id'])
 
     # ───────────────────────────────────────────────
@@ -1033,6 +1228,12 @@ class Database:
                 p[field] = json.loads(p[field]) if p[field] else []
             except Exception:
                 p[field] = []
+        try:
+            p['stat_bonuses'] = json.loads(p.get('stat_bonuses') or '{}')
+            if not isinstance(p['stat_bonuses'], dict):
+                p['stat_bonuses'] = {}
+        except Exception:
+            p['stat_bonuses'] = {}
         try:
             p['materials'] = json.loads(p.get('materials') or '{}')
             if not isinstance(p['materials'], dict):
@@ -1052,8 +1253,8 @@ class Database:
                     """INSERT INTO players (user_id,username,display_name,character_id,level,xp,xp_needed,
                        rank,yen,hp,max_hp,cursed_energy,max_cursed_energy,attack,defense,speed,
                        wins,losses,techniques,artifacts,inventory,created_at,faction,last_active_at)
-                       VALUES (%s,%s,%s,NULL,1,0,100,'Grade 4',5000,100,100,50,50,10,5,10,0,0,'[]','[]','[]',%s,%s,%s)""",
-                    (user_id, username, display_name, now,
+                       VALUES (%s,%s,%s,NULL,1,0,%s,'Grade 4',5000,100,100,50,50,10,5,10,0,0,'[]','[]','[]',%s,%s,%s)""",
+                    (user_id, username, display_name, xp_required_for_level(1), now,
                      random.choice(('Sorcerer', 'Curse')), now)
                 )
             else:
@@ -1245,14 +1446,12 @@ class Database:
 
     def set_player_character(self, user_id: int, character_id: int):
         with self._conn() as conn:
-            char = conn.execute("SELECT * FROM characters WHERE id=%s", (character_id,)).fetchone()
+            char = conn.execute("SELECT id FROM characters WHERE id=%s", (character_id,)).fetchone()
             if char:
-                conn.execute(
-                    """UPDATE players SET character_id=%s,attack=%s,defense=%s,speed=%s,
-                       max_hp=%s,hp=%s,max_cursed_energy=%s,cursed_energy=%s WHERE user_id=%s""",
-                    (character_id, char['attack'], char['defense'], char['speed'],
-                     char['max_hp'], char['max_hp'], char['max_ce'], char['max_ce'], user_id)
-                )
+                conn.execute("UPDATE players SET character_id=%s WHERE user_id=%s",
+                             (character_id, user_id))
+        if char:
+            self.recalc_player(user_id)
 
     def get_owned_character_ids(self, user_id: int) -> List[int]:
         with self._conn() as conn:
@@ -1275,6 +1474,7 @@ class Database:
 
     def purchase_character(self, user_id: int, character_id: int) -> Dict:
         """Buy once, or equip an already-owned character, atomically."""
+        result = None
         with self._conn() as conn:
             character = conn.execute("SELECT * FROM characters WHERE id=%s", (character_id,)).fetchone()
             player = conn.execute("SELECT yen FROM players WHERE user_id=%s FOR UPDATE", (user_id,)).fetchone()
@@ -1286,20 +1486,23 @@ class Database:
             ).fetchone()
             if owned:
                 conn.execute("UPDATE players SET character_id=%s WHERE user_id=%s", (character_id, user_id))
-                return {'ok': True, 'owned': True, 'character': dict(character), 'remaining': int(player['yen'])}
-            price = int(character['cost'] or 0)
-            if int(player['yen']) < price:
-                return {'ok': False, 'reason': 'funds', 'price': price, 'balance': int(player['yen'])}
-            conn.execute(
-                "UPDATE players SET yen=yen-%s, character_id=%s WHERE user_id=%s",
-                (price, character_id, user_id)
-            )
-            conn.execute(
-                "INSERT INTO player_characters (user_id,character_id,purchased_at) VALUES (%s,%s,%s) ON CONFLICT DO NOTHING",
-                (user_id, character_id, datetime.now().isoformat())
-            )
-            return {'ok': True, 'owned': False, 'character': dict(character),
-                    'remaining': int(player['yen']) - price}
+                result = {'ok': True, 'owned': True, 'character': dict(character), 'remaining': int(player['yen'])}
+            else:
+                price = int(character['cost'] or 0)
+                if int(player['yen']) < price:
+                    return {'ok': False, 'reason': 'funds', 'price': price, 'balance': int(player['yen'])}
+                conn.execute(
+                    "UPDATE players SET yen=yen-%s, character_id=%s WHERE user_id=%s",
+                    (price, character_id, user_id)
+                )
+                conn.execute(
+                    "INSERT INTO player_characters (user_id,character_id,purchased_at) VALUES (%s,%s,%s) ON CONFLICT DO NOTHING",
+                    (user_id, character_id, datetime.now().isoformat())
+                )
+                result = {'ok': True, 'owned': False, 'character': dict(character),
+                          'remaining': int(player['yen']) - price}
+        self.recalc_player(user_id)
+        return result
 
     def equip_owned_character(self, user_id: int, character_id: int) -> bool:
         with self._conn() as conn:
@@ -1311,40 +1514,36 @@ class Database:
                 return False
             conn.execute("UPDATE players SET character_id=%s WHERE user_id=%s", (character_id, user_id))
         self.recalc_player(user_id)
-        self._reapply_artifact_bonuses(user_id)
         return True
 
     def add_xp(self, user_id: int, amount: int):
         player = self.get_player(user_id)
         if not player:
             return
-        xp = player['xp'] + amount
-        xp_needed = player['xp_needed']
-        level = player['level']
-        post_cap_steps = int(player.get('post_cap_steps') or 0)
-        atk = player['attack']
-        def_ = player['defense']
-        spd = player['speed']
-        max_hp = player['max_hp']
-        hp = player['hp']
-        max_ce = player['max_cursed_energy']
+        amount = max(0, int(amount or 0))
+        xp = min(2_147_483_647, max(0, int(player.get('xp') or 0)) + amount)
+        level = max(1, min(MAX_LEVEL, int(player.get('level') or 1)))
+        xp_needed = xp_required_for_level(level)
+        atk = min(STAT_CAPS['attack'], int(player['attack']))
+        def_ = min(STAT_CAPS['defense'], int(player['defense']))
+        spd = min(STAT_CAPS['speed'], int(player['speed']))
+        max_hp = min(STAT_CAPS['max_hp'], int(player['max_hp']))
+        hp = min(max_hp, max(0, int(player['hp'])))
+        max_ce = min(STAT_CAPS['max_cursed_energy'], int(player['max_cursed_energy']))
 
-        # Levels stop at MAX_LEVEL, but XP remains a progression resource.
-        # Every full post-cap XP threshold grants another stat-growth step.
-        while xp >= xp_needed:
+        while level < MAX_LEVEL and xp >= xp_needed:
             xp -= xp_needed
-            if level < MAX_LEVEL:
-                level += 1
-            else:
-                post_cap_steps += 1
-            xp_needed = max(xp_needed + 1, int(xp_needed * 1.5))
-            atk += LEVEL_GAIN_ATK
-            def_ += LEVEL_GAIN_DEF
-            spd += LEVEL_GAIN_SPD
-            hp_gain = LEVEL_GAIN_HP
-            max_hp += hp_gain
-            hp = min(max_hp, hp + hp_gain)
-            max_ce += LEVEL_GAIN_CE
+            level += 1
+            old_max_hp = max_hp
+            atk = min(STAT_CAPS['attack'], atk + LEVEL_GAIN_ATK)
+            def_ = min(STAT_CAPS['defense'], def_ + LEVEL_GAIN_DEF)
+            spd = min(STAT_CAPS['speed'], spd + LEVEL_GAIN_SPD)
+            max_hp = min(STAT_CAPS['max_hp'], max_hp + LEVEL_GAIN_HP)
+            hp = min(max_hp, hp + (max_hp - old_max_hp))
+            max_ce = min(STAT_CAPS['max_cursed_energy'], max_ce + LEVEL_GAIN_CE)
+            xp_needed = xp_required_for_level(level)
+        # At combat level 100 XP remains a non-combat progression resource.
+        post_cap_steps = 0
 
         with self._conn() as conn:
             conn.execute(
@@ -1357,7 +1556,9 @@ class Database:
         player = self.get_player(user_id)
         if not player:
             return 0
-        new_ce = max(0, min(player['max_cursed_energy'], player['cursed_energy'] + amount))
+        amount = int(amount or 0)
+        new_ce = max(0, min(STAT_CAPS['max_cursed_energy'], player['max_cursed_energy'],
+                            player['cursed_energy'] + amount))
         with self._conn() as conn:
             conn.execute("UPDATE players SET cursed_energy=%s WHERE user_id=%s", (new_ce, user_id))
         return new_ce
@@ -1374,18 +1575,24 @@ class Database:
         else:
             base = {'attack': 10, 'defense': 5, 'speed': 10, 'max_hp': 100,
                     'max_cursed_energy': 50}
-        steps = max(0, int(player.get('level', 1)) - 1) + int(player.get('post_cap_steps') or 0)
+        steps = max(0, min(MAX_LEVEL, int(player.get('level', 1))) - 1)
         return {
-            'attack': base['attack'] + steps * LEVEL_GAIN_ATK,
-            'defense': base['defense'] + steps * LEVEL_GAIN_DEF,
-            'speed': base['speed'] + steps * LEVEL_GAIN_SPD,
-            'max_hp': base['max_hp'] + steps * LEVEL_GAIN_HP,
-            'max_cursed_energy': base['max_cursed_energy'] + steps * LEVEL_GAIN_CE,
+            'attack': min(STAT_CAPS['attack'], base['attack'] + steps * LEVEL_GAIN_ATK),
+            'defense': min(STAT_CAPS['defense'], base['defense'] + steps * LEVEL_GAIN_DEF),
+            'speed': min(STAT_CAPS['speed'], base['speed'] + steps * LEVEL_GAIN_SPD),
+            'max_hp': min(STAT_CAPS['max_hp'], base['max_hp'] + steps * LEVEL_GAIN_HP),
+            'max_cursed_energy': min(STAT_CAPS['max_cursed_energy'],
+                                     base['max_cursed_energy'] + steps * LEVEL_GAIN_CE),
         }
 
     def update_hp(self, user_id: int, hp: int):
+        try:
+            hp = int(hp)
+        except (TypeError, ValueError, OverflowError):
+            hp = 0
         with self._conn() as conn:
-            conn.execute("UPDATE players SET hp=%s WHERE user_id=%s", (hp, user_id))
+            conn.execute(f"UPDATE players SET hp=LEAST({STAT_CAPS['max_hp']},max_hp,GREATEST(0,%s)) WHERE user_id=%s",
+                         (hp, user_id))
 
     def update_player_stat(self, user_id: int, stat: str, value: int):
         allowed = {'attack', 'defense', 'speed', 'hp', 'max_hp', 'cursed_energy', 'max_cursed_energy'}
@@ -1394,19 +1601,44 @@ class Database:
         player = self.get_player(user_id)
         if not player:
             return
-        limits = self._level_stat_limits(player)
-        if stat in limits:
-            value = min(int(value), limits[stat])
+        try:
+            value = int(value)
+        except (TypeError, ValueError, OverflowError):
+            return
+        if stat in STAT_CAPS:
+            value = max(1, min(value, STAT_CAPS[stat]))
         if stat == 'hp':
-            value = max(0, min(int(value), min(int(player['max_hp']), limits['max_hp'])))
+            value = max(0, min(value, int(player['max_hp']), STAT_CAPS['max_hp']))
         elif stat == 'cursed_energy':
-            value = max(0, min(int(value), min(int(player['max_cursed_energy']), limits['max_cursed_energy'])))
-        elif stat == 'max_hp':
-            value = max(1, int(value))
-        elif stat == 'max_cursed_energy':
-            value = max(1, int(value))
+            value = max(0, min(value, int(player['max_cursed_energy']), STAT_CAPS['max_cursed_energy']))
         with self._conn() as conn:
-            conn.execute(f"UPDATE players SET {stat}=%s WHERE user_id=%s", (value, user_id))
+            row = conn.execute("SELECT * FROM players WHERE user_id=%s FOR UPDATE", (user_id,)).fetchone()
+            if not row:
+                return
+            bonus_fields = {'attack', 'defense', 'speed', 'max_hp', 'max_cursed_energy'}
+            if stat in bonus_fields and value > int(row[stat] or 0):
+                try:
+                    bonuses = json.loads(row.get('stat_bonuses') or '{}')
+                except (TypeError, ValueError):
+                    bonuses = {}
+                if not isinstance(bonuses, dict):
+                    bonuses = {}
+                bonuses[stat] = self._safe_bonus(bonuses.get(stat, 0)) + value - int(row[stat] or 0)
+                extra = ',hp=LEAST(hp,%s)' if stat == 'max_hp' else ',cursed_energy=LEAST(cursed_energy,%s)' if stat == 'max_cursed_energy' else ''
+                if extra:
+                    conn.execute(f"UPDATE players SET {stat}=%s,stat_bonuses=%s{extra} WHERE user_id=%s",
+                                 (value, json.dumps(bonuses), value, user_id))
+                else:
+                    conn.execute(f"UPDATE players SET {stat}=%s,stat_bonuses=%s WHERE user_id=%s",
+                                 (value, json.dumps(bonuses), user_id))
+            elif stat == 'max_hp':
+                conn.execute("UPDATE players SET max_hp=%s,hp=LEAST(hp,%s) WHERE user_id=%s",
+                             (value, value, user_id))
+            elif stat == 'max_cursed_energy':
+                conn.execute("UPDATE players SET max_cursed_energy=%s,cursed_energy=LEAST(cursed_energy,%s) WHERE user_id=%s",
+                             (value, value, user_id))
+            else:
+                conn.execute(f"UPDATE players SET {stat}=%s WHERE user_id=%s", (value, user_id))
 
     def save_gear(self, user_id: int, gear: list) -> bool:
         with self._conn() as conn:
@@ -1454,7 +1686,7 @@ class Database:
         if not player or player['yen'] < 500:
             return None
         with self._conn() as conn:
-            conn.execute("UPDATE players SET yen=yen-500, hp=max_hp WHERE user_id=%s", (user_id,))
+            conn.execute(f"UPDATE players SET yen=yen-500, hp=LEAST({STAT_CAPS['max_hp']},max_hp) WHERE user_id=%s", (user_id,))
         return 500
 
     def set_rank(self, user_id: int, rank: str):
@@ -1708,11 +1940,7 @@ class Database:
                 "UPDATE players SET artifacts=%s WHERE user_id=%s",
                 (json.dumps(equipped + [artifact_id]), user_id)
             )
-            if effect.get('attack') or effect.get('defense'):
-                conn.execute(
-                    "UPDATE players SET attack=attack+%s, defense=defense+%s WHERE user_id=%s",
-                    (int(effect.get('attack', 0)), int(effect.get('defense', 0)), user_id)
-                )
+        self.recalc_player(user_id)
         return True
 
     def get_equipped_artifacts(self, user_id: int) -> List[Dict]:
@@ -1732,12 +1960,12 @@ class Database:
             equipped = json.loads(player['artifacts'] or '[]') if isinstance(player['artifacts'], str) else (player['artifacts'] or [])
             if artifact_id not in equipped:
                 return False
-            effect = json.loads(item['effect'] or '{}') if item['effect'] else {}
             conn.execute(
-                "UPDATE players SET artifacts=%s, attack=GREATEST(0, attack-%s), defense=GREATEST(0, defense-%s) WHERE user_id=%s",
+                "UPDATE players SET artifacts=%s WHERE user_id=%s",
                 (json.dumps([item_id for item_id in equipped if int(item_id) != int(artifact_id)]),
-                 int(effect.get('attack', 0)), int(effect.get('defense', 0)), user_id)
+                 user_id)
             )
+        self.recalc_player(user_id)
         return True
 
     def unequip_all_artifacts(self, user_id: int) -> int:
@@ -1755,23 +1983,11 @@ class Database:
             conn.execute("UPDATE players SET character_id=NULL WHERE user_id=%s", (user_id,))
         if not self.recalc_player(user_id):
             return False
-        self._reapply_artifact_bonuses(user_id)
         return True
 
     def _reapply_artifact_bonuses(self, user_id: int) -> None:
-        """Reapply equipped shop bonuses after a character stat recalculation."""
-        equipped = self.get_equipped_artifacts(user_id)
-        attack_bonus = defense_bonus = 0
-        for item in equipped:
-            effect = json.loads(item['effect'] or '{}') if item.get('effect') else {}
-            attack_bonus += int(effect.get('attack', 0))
-            defense_bonus += int(effect.get('defense', 0))
-        if attack_bonus or defense_bonus:
-            with self._conn() as conn:
-                conn.execute(
-                    "UPDATE players SET attack=attack+%s, defense=defense+%s WHERE user_id=%s",
-                    (attack_bonus, defense_bonus, user_id)
-                )
+        """Compatibility shim: recomputation applies bonuses once and caps them."""
+        self.recalc_player(user_id)
 
     def unequip_domain(self, user_id: int) -> bool:
         with self._conn() as conn:
@@ -1785,57 +2001,28 @@ class Database:
         player = self.get_player(user_id)
         if not player:
             return None
-        new_level = min(MAX_LEVEL, player['level'] + amount)
-        levels_gained = new_level - player['level']
-        if levels_gained <= 0:
+        amount = max(0, int(amount or 0))
+        new_level = min(MAX_LEVEL, max(1, int(player['level'])) + amount)
+        if new_level <= player['level']:
             return new_level
         with self._conn() as conn:
-            conn.execute(
-                """UPDATE players SET level=%s,
-                   attack=attack+%s,
-                   defense=defense+%s,
-                   speed=speed+%s,
-                   max_hp=max_hp+%s,
-                   hp=LEAST(max_hp+%s, hp+%s),
-                   max_cursed_energy=max_cursed_energy+%s
-                   WHERE user_id=%s""",
-                (new_level,
-                 levels_gained * LEVEL_GAIN_ATK,
-                 levels_gained * LEVEL_GAIN_DEF,
-                 levels_gained * LEVEL_GAIN_SPD,
-                 levels_gained * LEVEL_GAIN_HP,
-                 levels_gained * LEVEL_GAIN_HP,
-                 levels_gained * LEVEL_GAIN_HP,
-                 levels_gained * LEVEL_GAIN_CE,
-                 user_id)
-            )
+            conn.execute("UPDATE players SET level=%s,xp_needed=%s,post_cap_steps=0 WHERE user_id=%s",
+                         (new_level, xp_required_for_level(new_level), user_id))
+        self.recalc_player(user_id)
         return new_level
 
     def remove_level(self, user_id: int, amount: int) -> int:
         player = self.get_player(user_id)
         if not player:
             return None
-        new_level = max(1, player['level'] - amount)
-        levels_lost = player['level'] - new_level
-        if levels_lost <= 0:
+        amount = max(0, int(amount or 0))
+        new_level = max(1, int(player['level']) - amount)
+        if new_level >= player['level']:
             return new_level
         with self._conn() as conn:
-            conn.execute(
-                """UPDATE players SET level=%s,
-                   attack=GREATEST(10, attack-%s),
-                   defense=GREATEST(5, defense-%s),
-                   speed=GREATEST(10, speed-%s),
-                   max_hp=GREATEST(100, max_hp-%s),
-                   max_cursed_energy=GREATEST(50, max_cursed_energy-%s)
-                   WHERE user_id=%s""",
-                (new_level,
-                 levels_lost * LEVEL_GAIN_ATK,
-                 levels_lost * LEVEL_GAIN_DEF,
-                 levels_lost * LEVEL_GAIN_SPD,
-                 levels_lost * LEVEL_GAIN_HP,
-                 levels_lost * LEVEL_GAIN_CE,
-                 user_id)
-            )
+            conn.execute("UPDATE players SET level=%s,xp_needed=%s,post_cap_steps=0 WHERE user_id=%s",
+                         (new_level, xp_required_for_level(new_level), user_id))
+        self.recalc_player(user_id)
         return new_level
 
     def recalc_player(self, user_id: int) -> bool:
@@ -1848,21 +2035,36 @@ class Database:
             char = None
 
         limits = self._level_stat_limits(player)
-        atk = limits['attack']
-        def_ = limits['defense']
-        spd = limits['speed']
-        max_hp = limits['max_hp']
-        max_ce = limits['max_cursed_energy']
+        bonuses = player.get('stat_bonuses') or {}
+        if not isinstance(bonuses, dict):
+            bonuses = {}
+        atk = min(STAT_CAPS['attack'], limits['attack'] + self._safe_bonus(bonuses.get('attack', 0)))
+        def_ = min(STAT_CAPS['defense'], limits['defense'] + self._safe_bonus(bonuses.get('defense', 0)))
+        spd = min(STAT_CAPS['speed'], limits['speed'] + self._safe_bonus(bonuses.get('speed', 0)))
+        max_hp = min(STAT_CAPS['max_hp'], limits['max_hp'] + self._safe_bonus(bonuses.get('max_hp', 0)))
+        max_ce = min(STAT_CAPS['max_cursed_energy'],
+                     limits['max_cursed_energy'] + self._safe_bonus(bonuses.get('max_cursed_energy', 0)))
 
-        hp_ratio = player['hp'] / max(1, player['max_hp'])
-        ce_ratio = player['cursed_energy'] / max(1, player['max_cursed_energy'])
+        artifacts = self.get_equipped_artifacts(user_id)
+        attack_bonus = defense_bonus = 0
+        for item in artifacts:
+            try:
+                effect = json.loads(item.get('effect') or '{}')
+            except (TypeError, ValueError):
+                effect = {}
+            attack_bonus += self._safe_bonus(effect.get('attack', 0))
+            defense_bonus += self._safe_bonus(effect.get('defense', 0))
+        atk = min(STAT_CAPS['attack'], atk + attack_bonus)
+        def_ = min(STAT_CAPS['defense'], def_ + defense_bonus)
+        hp_ratio = max(0, min(1, player['hp'] / max(1, player['max_hp'])))
+        ce_ratio = max(0, min(1, player['cursed_energy'] / max(1, player['max_cursed_energy'])))
 
         with self._conn() as conn:
             conn.execute(
                 """UPDATE players SET attack=%s,defense=%s,speed=%s,max_hp=%s,hp=%s,
                    max_cursed_energy=%s,cursed_energy=%s WHERE user_id=%s""",
-                (atk, def_, spd, max_hp, max(1, int(max_hp * hp_ratio)),
-                 max_ce, max(0, int(max_ce * ce_ratio)), user_id)
+                (atk, def_, spd, max_hp, max(0, min(max_hp, int(max_hp * hp_ratio))),
+                 max_ce, max(0, min(max_ce, int(max_ce * ce_ratio))), user_id)
             )
         return True
 
@@ -1881,10 +2083,10 @@ class Database:
                 pass
         with self._conn() as conn:
             conn.execute(
-                "UPDATE players SET yen=yen+1000, xp=xp+100, last_daily=%s WHERE user_id=%s",
+                "UPDATE players SET yen=yen+1000, last_daily=%s WHERE user_id=%s",
                 (now.isoformat(), user_id)
             )
-        self.add_xp(user_id, 0)  # trigger level-up check
+        self.add_xp(user_id, 100)
         return {'yen': 1000, 'xp': 100}
 
     # ───────────────────────────────────────────────
@@ -2298,6 +2500,25 @@ class Database:
             )
         return self.get_battle_by_id(battle_id)
 
+    def mark_pvp_escanor_used(self, battle_id: int, user_id: int) -> bool:
+        """Persist Escanor's once-per-battle peak finisher independently for each fighter."""
+        with self._conn() as conn:
+            row = conn.execute(
+                """UPDATE pvp_battles SET p1_escanor_used=TRUE
+                   WHERE battle_id=%s AND player1_id=%s AND status='active'
+                   RETURNING battle_id""",
+                (battle_id, user_id),
+            ).fetchone()
+            if row:
+                return True
+            row = conn.execute(
+                """UPDATE pvp_battles SET p2_escanor_used=TRUE
+                   WHERE battle_id=%s AND player2_id=%s AND status='active'
+                   RETURNING battle_id""",
+                (battle_id, user_id),
+            ).fetchone()
+            return bool(row)
+
     def finish_pvp_battle(self, battle_id: int):
         """Mark a battle finished and clear any pending moves so no stale lock survives."""
         with self._conn() as conn:
@@ -2452,15 +2673,15 @@ class Database:
         # Required integer fields with their floor values
         int_fields = {
             'level': (1, MAX_LEVEL),
-            'xp': (0, None),
-            'xp_needed': (100, None),
-            'hp': (1, None),
-            'max_hp': (1, 2000),
+            'xp': (0, 2_147_483_647),
+            'xp_needed': (1, None),
+            'hp': (0, STAT_CAPS['max_hp']),
+            'max_hp': (1, STAT_CAPS['max_hp']),
             'cursed_energy': (0, None),
-            'max_cursed_energy': (1, None),
-            'attack': (1, None),
-            'defense': (1, None),
-            'speed': (1, None),
+            'max_cursed_energy': (1, STAT_CAPS['max_cursed_energy']),
+            'attack': (1, STAT_CAPS['attack']),
+            'defense': (1, STAT_CAPS['defense']),
+            'speed': (1, STAT_CAPS['speed']),
             'wins': (0, None),
             'losses': (0, None),
             'yen': (0, None),
@@ -2500,6 +2721,15 @@ class Database:
             issues.append(f"cursed_energy ({eff_ce}) > max_cursed_energy ({eff_max_ce})")
             updates['cursed_energy'] = eff_max_ce
             repaired.append(f"Capped cursed_energy to {eff_max_ce}")
+
+        actual_level = updates.get('level', player.get('level', 1))
+        required_xp = xp_required_for_level(actual_level)
+        if player.get('xp_needed') != required_xp:
+            updates['xp_needed'] = required_xp
+            repaired.append(f"Updated xp_needed to {required_xp} for level {actual_level}")
+        if int(player.get('post_cap_steps') or 0) != 0:
+            updates['post_cap_steps'] = 0
+            repaired.append("Cleared legacy post-cap combat-stat growth")
 
         # rank must be valid
         valid_ranks = ['Grade 4', 'Grade 3', 'Grade 2', 'Grade 1', 'Special Grade']

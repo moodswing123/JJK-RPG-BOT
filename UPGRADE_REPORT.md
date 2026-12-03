@@ -80,3 +80,48 @@ Python compilation also passed for all 29 Python source files without writing by
 - [Telegram HTML Widgets](https://core.telegram.org/bots/widgets)
 - [editMessageText](https://core.telegram.org/bots/api/methods/editmessagetext.md)
 - [WidgetQuery](https://core.telegram.org/bots/api/types/widgetquery.md)
+
+
+## Follow-up: roster and combat rebalance (December 3, 2026)
+
+This update implements a provisional combat rebalance across the 25-character catalog while preserving player accounts, ownership, currency, inventory, and other saved progress. **The roster research remains partial:** only Yuji Itadori has an individual cited review. The other 24 entries were not individually researched, and no complete anime-feat ranking is claimed. See the [partial synthesis](/home/ubuntu/JJK-RPG-BOT-research/synthesis.md) and [Yuji research note](/home/ubuntu/JJK-RPG-BOT-research/characters/01-yuji.md). The Yuji note cites the [official anime character profile](https://jujutsukaisen.jp/character/shibuyajihen.php) and [official episode 1 synopsis](https://jujutsukaisen.jp/episodes/01.php); it separately labels later manga abilities. No additional research workflow was launched.
+
+### 1. Character and move rebalance
+
+The final idempotent character-catalog migration runs after the legacy roster seeds and Gojo/Sukuna ability migrations. It normalizes move multipliers, rewrites misleading damage descriptions, and removes legacy fixed damage ranges and instant-win overrides. Multiplier values are differentiated by character and move rather than set uniformly; the runtime additionally bounds move scale and applies character passives once through the shared combat pipeline. The passives now cover Yuji Itadori, Megumi Fushiguro, Nobara Kugisaki, Satoru Gojo, Ryomen Sukuna, Yuta Okkotsu, Kinji Hakari, Aoi Todo, Choso, Hiromi Higuruma, Maki Zenin, Toge Inumaki, Panda, Jogo, Mahito, Dagon, Hanami, Junpei Yoshino, Arata Nitta, Kento Nanami, Shoko Ieiri, Mitsuki Bakugo Parallel, Sukuna’s Vessel (Ancient), Geto (Cursed), and Escanor. Gojo, Sukuna, and the Ancient Vessel retain elite multipliers/passives, while domains and signature moves no longer bypass damage limits. Yuji’s third move is changed from the unsupported Mahoraga reference to “Focused Follow-Up.” Escanor retains his exceptional seeded base stats.
+
+### 2. Universal stat ceilings
+
+Player and character catalog stats are clamped to Attack 600, Defense 600, Speed 500, Max HP 2,000, and Max Cursed Energy 1,500. Current HP and CE are bounded by their corresponding maxima. Startup repair also clamps saved PvP HP/CE snapshots and generated PvE/practice opponents. Player-table check constraints provide a final database guard after the additive migration. Equipment/artifact stat additions, direct admin stat changes, character changes, healing, XP-level gains, API equipment updates, and recalculation use bounded paths. Existing inventory and owned characters are not deleted.
+
+### 3. Level and XP progression
+
+Combat level is constrained to 1–100. XP required to advance from level `L` is `ceil(100 + 12 × L + 1.5 × L²)`, recalculated from the current level rather than compounded. Per-level gains are Attack +3, Defense +2, Speed +1, Max HP +8, and Max CE +4, each capped absolutely. At level 100, additional XP is retained up to the database integer limit and does not increase combat level or stats. No new mastery/cosmetic conversion for post-cap XP was added.
+
+### 4. Escanor’s Sunshine
+
+Sunshine is battle-round based, not tied to real-world time. Escanor starts below peak, rises on rounds 2–3, reaches a two-round peak on rounds 4–5, then enters exhaustion from round 6 onward. The One: Ultimate is peak-only, capped at 55% of target maximum HP, subject to defense/guard/dodge, and limited to once per battle. It has a five-minute ultimate cooldown; exhaustion reduces his damage and speed and increases damage taken. PvP use is stored on the battle row so it survives restarts.
+
+### 5. Tactical combat and domains
+
+PvP, PvE, practice/bot battles, and the admin simulator use the bounded shared damage pipeline. Defense has diminishing returns and is never invulnerability. Fast/heavy/defensive move choices provide a bounded counter bonus; guard reduces normal hits to 35% and domain hits to 55%; dodge uses a finite speed-weighted 30–65% chance. Speed determines initiative for one action, not repeated turns or permanent immunity. Domain access remains milestone-gated and domains use a 45% per-hit cap with guard counterplay. Initiative and interruption handling avoid duplicate enemy turns, and an interrupted move is not charged or granted effects.
+
+### 6. Files changed
+
+`config.py`, `game_engine.py`, `database.py`, `bot.py`, and `web_api.py` contain the balance, cap, progression, migration, and combat changes. `test_requested_bot_fixes.py` removes obsolete instant-win expectations. `test_rebalance_invariants.py` adds the new focused invariant tests. This report and `CHANGELOG_UPGRADE.md` document the work.
+
+### 7. Tests and results
+
+All 12 repository `test_*.py` scripts passed when executed independently. `python3 -m unittest discover -v` passed with 13 invariant test cases, and the existing top-level regression checks also passed during discovery. `python3 -m py_compile config.py game_engine.py database.py bot.py web_api.py expansion_system.py test_requested_bot_fixes.py test_rebalance_invariants.py` passed. `git diff --check` passed. The new tests cover the roster-normalization migration using a fake database, caps and XP curve, level-100 behavior, API/direct-stat bounds, shared damage and passives, domains, Sunshine, PvE/practice opponent caps, defense/dodge, and a deterministic weaker-build win from guard timing and move counters.
+
+### 8. Database and account safety
+
+Schema changes are additive (`stat_bonuses` and per-player PvP Escanor-use flags); the roster/stat migrations are idempotent and do not delete accounts or owned items. The PostgreSQL migration has **not** been run against a live or test database in this session. The SQL statements and migration behavior were reviewed and the catalog transform was exercised with an isolated fake database; production compatibility still needs deployment-side validation.
+
+### 9. Research coverage and confidence
+
+The only character-specific evidence note is for Yuji. It distinguishes early anime evidence from manga-end abilities and explicitly cautions against treating team-assisted Sukuna pressure as solo parity. The other 24 characters—including Gojo and Sukuna—have not received individual reviews in this task. The global mechanics and numerical roster weights are therefore a provisional engineering balance pass based on the existing repository data, not a fully sourced character-by-character canon audit. Mitsuki Bakugo Parallel and Escanor also need project-specific/version provenance before canon ranking.
+
+### 10. Release status and remaining validation
+
+No production database migration, bot deployment, or live Telegram battle was performed. Tests are offline; they do not validate PostgreSQL execution, live PvP concurrency, or game feel with players. The completed source changes are delivered in the repository separately from any production rollout.

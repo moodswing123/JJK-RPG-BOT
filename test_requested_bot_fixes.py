@@ -24,11 +24,13 @@ assert 'generate_battle_gif' not in BOT
 assert 'reply_animation' not in BOT
 assert 'reply_video' not in BOT
 assert 'BATTLE_GIF_URLS' not in BOT
-assert 'ULTIMATE_DOMAIN_DAMAGE = 999999999' in CONFIG
+assert 'ULTIMATE_DOMAIN_DAMAGE = 0' in CONFIG
 assert "is_escanor_ultimate" in BOT
-assert "move['damage_override'] = ULTIMATE_DOMAIN_DAMAGE" in BOT
+assert "move['damage_override'] = ULTIMATE_DOMAIN_DAMAGE" not in BOT
 assert "move['ultimate_domain'] = True" in BOT
-assert "move['instant_defeat'] = True" in BOT
+assert "move['instant_defeat'] = True" not in BOT
+assert "Domain Expansion" in BOT and "DOMAIN_DAMAGE_CAP_RATIO" in BOT
+assert "p1_escanor_used" in DB and "p2_escanor_used" in DB
 assert "character_id = int(player.get('character_id'))" in BOT
 assert "move.get('ultimate_domain')" in BOT
 assert "_resolve_learned_technique" in BOT

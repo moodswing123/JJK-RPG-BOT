@@ -10,6 +10,7 @@ from functools import wraps
 from flask import Flask, jsonify, request
 
 from database import Database
+from config import MAX_LEVEL, STAT_CAPS
 from web_auth import hash_reset_code, verify_password, _hash_password
 
 app = Flask(__name__)
@@ -61,12 +62,19 @@ def _player_payload(player):
         return None
     wins, losses = int(player.get("wins", 0) or 0), int(player.get("losses", 0) or 0)
     total = wins + losses
+    def bounded(value, low, high, default=0):
+        try:
+            return max(low, min(high, int(value)))
+        except (TypeError, ValueError, OverflowError):
+            return default
+    max_hp = bounded(player.get('max_hp'), 1, STAT_CAPS['max_hp'], 100)
+    max_ce = bounded(player.get('max_cursed_energy'), 1, STAT_CAPS['max_cursed_energy'], 50)
     return {
         "user_id": int(player["user_id"]), "username": player.get("username"), "display_name": player.get("display_name") or "Player",
-        "level": int(player.get("level", 1) or 1), "rank": player.get("rank") or "Grade 4", "xp": int(player.get("xp", 0) or 0), "xp_needed": int(player.get("xp_needed", 100) or 100),
-        "yen": int(player.get("yen", 0) or 0), "hp": int(player.get("hp", 0) or 0), "max_hp": int(player.get("max_hp", 0) or 0),
-        "cursed_energy": int(player.get("cursed_energy", 0) or 0), "max_cursed_energy": int(player.get("max_cursed_energy", 0) or 0),
-        "attack": int(player.get("attack", 0) or 0), "defense": int(player.get("defense", 0) or 0), "speed": int(player.get("speed", 0) or 0),
+        "level": bounded(player.get("level"), 1, MAX_LEVEL, 1), "rank": player.get("rank") or "Grade 4", "xp": max(0, int(player.get("xp", 0) or 0)), "xp_needed": max(1, int(player.get("xp_needed", 100) or 100)),
+        "yen": max(0, int(player.get("yen", 0) or 0)), "hp": bounded(player.get('hp'), 0, max_hp, 0), "max_hp": max_hp,
+        "cursed_energy": bounded(player.get('cursed_energy'), 0, max_ce, 0), "max_cursed_energy": max_ce,
+        "attack": bounded(player.get("attack"), 1, STAT_CAPS['attack'], 1), "defense": bounded(player.get("defense"), 0, STAT_CAPS['defense'], 0), "speed": bounded(player.get("speed"), 1, STAT_CAPS['speed'], 1),
         "wins": wins, "losses": losses, "win_rate": round(wins / total * 100, 1) if total else 0,
     }
 
@@ -159,7 +167,11 @@ def equip_inventory_item(user_id):
         effect = {}
     for stat in ("attack", "defense"):
         if effect.get(stat):
-            get_db().update_player_stat(user_id, stat, int(player[stat]) + int(effect[stat]))
+            try:
+                addition = int(effect[stat])
+            except (TypeError, ValueError, OverflowError):
+                continue
+            get_db().update_player_stat(user_id, stat, int(player[stat]) + addition)
     get_db().remove_from_inventory(user_id, item_id)
     return jsonify({"success": True, "item": item})
 
