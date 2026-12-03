@@ -11,13 +11,15 @@ from __future__ import annotations
 import html
 import inspect
 import logging
+import mimetypes
 import re
 from html.parser import HTMLParser
+from pathlib import Path
 from typing import Any
 
-from telegram import Bot, InlineKeyboardButton, InlineKeyboardMarkup, Message
+from telegram import Bot, InlineKeyboardButton, InlineKeyboardMarkup, InputFile, Message
 
-from telegram_api import _try_bot_api
+from telegram_api import _try_bot_api, _try_bot_api_multipart
 
 logger = logging.getLogger(__name__)
 
@@ -26,8 +28,9 @@ _ALLOWED_TAGS = {
     "del", "code", "pre", "blockquote", "h1", "h2", "h3", "h4", "h5",
     "h6", "ul", "ol", "li", "table", "tr", "th", "td", "caption",
     "hr", "tg-spoiler", "details", "summary", "sub", "sup", "a",
+    "figure", "figcaption", "img",
 }
-_VOID_TAGS = {"br", "hr"}
+_VOID_TAGS = {"br", "hr", "img"}
 _SKIP_TAGS = {"script", "style", "iframe", "object", "svg", "math"}
 
 
@@ -58,6 +61,14 @@ class _TelegramRichSanitizer(HTMLParser):
             href = next((value for name, value in attrs if name.lower() == "href"), None)
             if href and _safe_link(href):
                 safe_attrs = f' href="{html.escape(href, quote=True)}"'
+        if tag == "img":
+            src = next((value for name, value in attrs if name.lower() == "src"), None)
+            if src and (
+                _safe_link(src)
+                and (src.strip().lower().startswith(("http://", "https://"))
+                     or re.fullmatch(r"tg://photo\?id=[A-Za-z0-9_-]+", src.strip()))
+            ):
+                safe_attrs = f' src="{html.escape(src, quote=True)}"'
         if tag == "td" or tag == "th":
             colspan = next((v for k, v in attrs if k.lower() == "colspan"), None)
             rowspan = next((v for k, v in attrs if k.lower() == "rowspan"), None)
@@ -401,12 +412,194 @@ def _set_if_present(payload: dict, key: str, value):
         payload[key] = _to_dict(value)
 
 
+def _photo_source_and_options(photo):
+    """Return an InputMediaPhoto source plus supported visual options."""
+    options = {}
+    if getattr(photo, "type", None) == "photo" and hasattr(photo, "media"):
+        for key in ("has_spoiler", "show_caption_above_media"):
+            value = _value(getattr(photo, key, None))
+            if value is not None:
+                options[key] = bool(value)
+        return photo.media, options
+    if hasattr(photo, "file_id"):
+        return photo.file_id, options
+    return photo, options
+
+
+def _rich_photo_media(photo, media_id="main_photo"):
+    """Build InputRichMessageMedia and an optional multipart attachment."""
+    source, options = _photo_source_and_options(photo)
+    files = {}
+    file_tuple = None
+    if isinstance(source, InputFile):
+        file_tuple = (
+            source.filename or "image.png",
+            source.input_file_content,
+            source.mimetype or "image/png",
+        )
+    elif isinstance(source, Path):
+        filename = source.name
+        file_tuple = (filename, source.read_bytes(), mimetypes.guess_type(filename)[0] or "image/png")
+    elif isinstance(source, bytes):
+        file_tuple = ("image.png", source, "image/png")
+    elif hasattr(source, "read"):
+        filename = getattr(source, "name", None) or "image.png"
+        if isinstance(filename, bytes):
+            filename = filename.decode("utf-8", errors="ignore")
+        filename = Path(str(filename)).name
+        old_position = None
+        try:
+            old_position = source.tell()
+            source.seek(0)
+        except Exception:
+            pass
+        content = source.read()
+        if old_position is not None:
+            try:
+                source.seek(old_position)
+            except Exception:
+                pass
+        if isinstance(content, str):
+            content = content.encode()
+        file_tuple = (filename, content, mimetypes.guess_type(filename)[0] or "image/png")
+
+    if file_tuple is not None:
+        filename, content, content_type = file_tuple
+        files[media_id] = (filename, content, content_type)
+        media_source = f"attach://{media_id}"
+    elif isinstance(source, str) and source.strip():
+        media_source = source.strip()
+    else:
+        return None, {}, None
+
+    input_media = {"type": "photo", "media": media_source, **options}
+    block = {"id": media_id, "media": input_media}
+    image_ref = f"tg://photo?id={media_id}"
+    return block, files, image_ref
+
+
+def _rich_photo_html(caption, parse_mode, reply_markup, private_chat, image_ref):
+    card = render_rich_card(
+        caption or "Jujutsu High", parse_mode, reply_markup, private_chat=private_chat
+    )
+    if card is None:
+        return None
+    image = f'<figure><img src="{html.escape(image_ref, quote=True)}"/></figure>'
+    return image + card
+
+
 class RichMessageBot(Bot):
     """PTB Bot that sends and edits Telegram Rich Messages when available."""
 
     async def send_legacy_message(self, *args, **kwargs):
         """Bypass the Rich Message attempt and use PTB's stable Bot API call."""
         return await super().send_message(*args, **kwargs)
+
+    async def send_photo(self, chat_id, photo, *args, **kwargs):
+        bound = None
+        try:
+            bound = inspect.signature(Bot.send_photo).bind(self, chat_id, photo, *args, **kwargs)
+            bound.apply_defaults()
+            params = bound.arguments
+            markup = params.get("reply_markup")
+            media_block, files, image_ref = _rich_photo_media(photo)
+            rich_html = _rich_photo_html(
+                params.get("caption"), params.get("parse_mode"), markup,
+                _is_private_chat(params.get("chat_id")), image_ref,
+            ) if media_block else None
+            if rich_html is not None:
+                payload = {
+                    "chat_id": params.get("chat_id"),
+                    "rich_message": {"html": rich_html, "media": [media_block]},
+                }
+                for key in (
+                    "message_thread_id", "business_connection_id", "message_effect_id",
+                    "disable_notification", "protect_content", "allow_paid_broadcast",
+                ):
+                    _set_if_present(payload, key, params.get(key))
+                reply_parameters = _to_dict(params.get("reply_parameters"))
+                reply_to = _value(params.get("reply_to_message_id"))
+                if reply_parameters:
+                    payload["reply_parameters"] = reply_parameters
+                elif reply_to is not None:
+                    payload["reply_parameters"] = {"message_id": reply_to}
+                    without = _value(params.get("allow_sending_without_reply"))
+                    if without is not None:
+                        payload["reply_parameters"]["allow_sending_without_reply"] = bool(without)
+                for key in ("has_spoiler", "show_caption_above_media"):
+                    value = _value(params.get(key))
+                    if value is not None:
+                        media_block["media"][key] = bool(value)
+                payload.update(params.get("api_kwargs") or {})
+                if files:
+                    result = await _try_bot_api_multipart(self.token, "sendRichMessage", payload, files)
+                else:
+                    result = await _try_bot_api(self.token, "sendRichMessage", payload)
+                if result is not None:
+                    return Message.de_json(result, self)
+        except Exception as exc:
+            logger.warning("Rich photo send preparation failed (%s); using PTB", type(exc).__name__)
+
+        params = bound.arguments if bound else {}
+        caption = str(_value(params.get("caption", kwargs.get("caption"))) or "")
+        if len(caption) > 1024:
+            caption = re.sub(r"[*_`~\[\]()\\]", "", caption)[:1022].rstrip() + "…"
+        markup = _fallback_keyboard(
+            params.get("reply_markup", kwargs.get("reply_markup")), caption,
+            _is_private_chat(params.get("chat_id", chat_id)),
+        )
+        forwarded_args, forwarded_kwargs = _fallback_call(
+            Bot.send_photo, (chat_id, photo), args, kwargs, markup
+        )
+        if args:
+            forwarded_args[0] = caption
+        else:
+            forwarded_kwargs["caption"] = caption or None
+        return await super().send_photo(chat_id, photo, *forwarded_args, **forwarded_kwargs)
+
+    async def edit_message_media(self, media, *args, **kwargs):
+        bound = None
+        try:
+            bound = inspect.signature(Bot.edit_message_media).bind(self, media, *args, **kwargs)
+            bound.apply_defaults()
+            params = bound.arguments
+            markup = params.get("reply_markup")
+            media_block, files, image_ref = _rich_photo_media(media)
+            caption = getattr(media, "caption", None)
+            parse_mode = getattr(media, "parse_mode", None)
+            rich_html = _rich_photo_html(
+                caption, parse_mode, markup, _is_private_chat(params.get("chat_id")), image_ref,
+            ) if media_block and getattr(media, "type", None) == "photo" else None
+            # Telegram does not allow uploading a new file when editing inline messages.
+            if rich_html is not None and not (files and params.get("inline_message_id")):
+                payload = {
+                    "rich_message": {"html": rich_html, "media": [media_block]},
+                    "chat_id": params.get("chat_id"),
+                    "message_id": params.get("message_id"),
+                    "inline_message_id": params.get("inline_message_id"),
+                }
+                _set_if_present(payload, "business_connection_id", params.get("business_connection_id"))
+                payload = {key: value for key, value in payload.items() if value is not None}
+                payload.update(params.get("api_kwargs") or {})
+                if files:
+                    result = await _try_bot_api_multipart(self.token, "editMessageText", payload, files)
+                else:
+                    result = await _try_bot_api(self.token, "editMessageText", payload)
+                if result is not None:
+                    return Message.de_json(result, self) if isinstance(result, dict) else result
+        except Exception as exc:
+            logger.warning("Rich photo edit preparation failed (%s); using PTB", type(exc).__name__)
+
+        params = bound.arguments if bound else {}
+        caption = str(getattr(media, "caption", None) or "")
+        markup = _fallback_keyboard(
+            params.get("reply_markup", kwargs.get("reply_markup")), caption,
+            _is_private_chat(params.get("chat_id", kwargs.get("chat_id"))),
+        )
+        forwarded_args, forwarded_kwargs = _fallback_call(
+            Bot.edit_message_media, (media,), args, kwargs, markup
+        )
+        return await super().edit_message_media(media, *forwarded_args, **forwarded_kwargs)
 
     async def send_message(self, chat_id, text, *args, **kwargs):
         bound = None

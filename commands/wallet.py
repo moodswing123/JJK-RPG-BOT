@@ -35,16 +35,36 @@ def build_wallet_command(db, image_gen, format_yen):
             f"💸 Use /shop to spend • /daily for free yen"
         )
         chat = update.effective_chat
+        try:
+            wallet_image = image_gen.generate_wallet_image(player) if image_gen else None
+        except Exception:
+            wallet_image = None
+
         if chat and chat.type != "private":
             try:
-                await context.bot.send_message(
-                    chat_id=user.id, text=wallet_text, parse_mode="Markdown"
-                )
+                if wallet_image is not None:
+                    await context.bot.send_photo(
+                        chat_id=user.id, photo=wallet_image, caption=wallet_text,
+                        parse_mode="Markdown",
+                    )
+                else:
+                    await context.bot.send_message(
+                        chat_id=user.id, text=wallet_text, parse_mode="Markdown"
+                    )
                 notice = "🔒 Your wallet card was sent to your private chat with the bot."
             except Exception:
                 notice = "🔒 Wallet balances are private. Open a private chat with the bot and run /wallet there."
             await update.effective_message.reply_text(notice)
             return
+
+        if wallet_image is not None:
+            try:
+                await update.effective_message.reply_photo(
+                    photo=wallet_image, caption=wallet_text, parse_mode="Markdown"
+                )
+                return
+            except Exception:
+                pass
         await update.effective_message.reply_text(wallet_text, parse_mode="Markdown")
 
     return wallet_command

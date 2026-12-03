@@ -2,19 +2,19 @@
 
 **Project:** JJK-RPG-BOT
 **Baseline:** `4fdeac6` (`origin/main`)
-**Status:** Follow-up implementation and local regression suite complete. Production Telegram, PostgreSQL, and Railway validation were not performed.
+**Status:** Rich Message integration, roster rebalance, and the image-regression correction are implemented and locally tested. Production Telegram, PostgreSQL, and Railway validation were not performed.
 
 ## Summary
 
-The bot now routes normal text sends and text edits through the shared Rich Message adapter. The adapter wraps existing command output in a branded HTML card, uses HTML tables for compact metric rows where detected, places supported callback/URL actions inside the Rich Message, and falls back to ordinary PTB text and inline keyboards when Rich Message delivery is unsupported or rejected. No gameplay engine, player-data schema, database contents, PostgreSQL migration, or Railway configuration was changed in this follow-up.
+The bot now routes normal text sends and text edits through the shared Rich Message adapter. The adapter wraps existing command output in a branded HTML card, uses HTML tables for compact metric rows where detected, places supported callback/URL actions inside the Rich Message, and falls back to ordinary PTB text and inline keyboards when Rich Message delivery is unsupported or rejected. No gameplay engine, player-data schema, database contents, PostgreSQL migration, or Railway configuration was changed in the original Rich Message follow-up.
 
-The Characters menu button now invokes the roster handler with clean arguments and replaces the current private text card. Personal account screens are delivered by DM when invoked in groups. Group shop purchases retain the shared catalog and send the receipt/balance privately. PvE/PvP battle cards, wallet, start, profile, character roster and gear pages use text-first Rich Message-compatible delivery instead of image captions.
+The Characters menu button now invokes the roster handler with clean arguments and replaces the current private card. Personal account screens are delivered by DM when invoked in groups. Group shop purchases retain the shared catalog and send the receipt/balance privately. An intermediate text-first conversion unnecessarily removed prior image paths; the correction documented below restores image-backed welcome, profile, roster, gear, wallet, purchase, battle-start, PvP-challenge, and battle-HUD screens while retaining Rich Message formatting and inline controls.
 
 ## Rich Message behavior and fallback
 
-`RichMessageBot` attempts Telegram `sendRichMessage` for text sends and `editMessageText` for text-card edits. Supported existing inline callback and URL controls are rendered as Rich Message button rows. Private messages also receive contextual Home/Characters/Shop/Profile navigation; private battle and move cards receive Attack/Moves/Flee actions. Personal navigation and battle quick actions are not injected into group messages. In the PTB fallback, equivalent private actions are merged into the existing inline keyboard; group functionality remains usable without widgets.
+`RichMessageBot` attempts Telegram `sendRichMessage` for text and photo sends and uses Rich Message-aware edits for text and photo updates. Supported existing inline callback and URL controls are rendered inside the Rich Message alongside media. Private messages also receive contextual Home/Characters/Shop/Profile navigation; private battle and move cards receive Attack/Moves/Flee actions. Personal navigation and battle quick actions are not injected into group messages. If Rich Message delivery is unsupported or rejected, PTB photo sends/edits retain the ordinary inline keyboard on the same message; group functionality remains usable without widgets.
 
-The existing static-widget helper remains separate and optional. Essential interactions use callback data, not WidgetQuery updates. The text-first card migration removed the active photo-send paths from bot and command handlers. Caption-edit fallbacks remain only for safely handling legacy photo-backed messages already present in chats.
+The existing static-widget helper remains separate and optional. Essential interactions use callback data, not WidgetQuery updates. The initial text-first migration removed active photo-send paths from bot and command handlers; this was an unnecessary regression, not a Telegram Rich Message limitation. The media correction below adds multipart uploads and media blocks while preserving inline controls in the same message. Caption-edit fallbacks remain available for safely handling legacy photo-backed messages.
 
 ## Repairs and privacy changes
 
@@ -23,7 +23,7 @@ The existing static-widget helper remains separate and optional. Essential inter
 - Inventory, gear, and techniques pages now have owner-bound pagination callback data. Profile, wallet, stats, rank, mission progress, character roster, inventory, gear, and techniques content is sent privately when invoked in a group; group callbacks replace personal content with a neutral notice when possible.
 - Group shop purchases leave the shared Buy controls intact and send the buyer-specific receipt and remaining balance to the buyer's private chat.
 - Added `/techniques [page]` pagination and corrected command-help aliases/instructions, including the `/admin unban @user` syntax.
-- PvE start and PvP acceptance display text-first cards and retain battle HUD message references. The existing battle engine and database-backed progression remain in use.
+- PvE start and PvP acceptance display image-backed Rich Message cards when image generation succeeds, preserve battle HUD message references, and fall back to text/photo delivery when needed. The existing battle engine and database-backed progression remain in use.
 
 ## Verification
 
@@ -80,6 +80,16 @@ Python compilation also passed for all 29 Python source files without writing by
 - [Telegram HTML Widgets](https://core.telegram.org/bots/widgets)
 - [editMessageText](https://core.telegram.org/bots/api/methods/editmessagetext.md)
 - [WidgetQuery](https://core.telegram.org/bots/api/types/widgetquery.md)
+
+## Follow-up: restore image-backed Rich Messages (December 3, 2026)
+
+The images disappeared because the intermediate Rich Message migration replaced photo sends and media edits with text-only send/edit calls. That removal was not necessary: Telegram Rich Messages support media blocks together with HTML and embedded buttons.
+
+The correction adds multipart Bot API uploads and photo-aware Rich Message send/edit handling. Local images are attached with `attach://` media references; supported HTTP(S) sources and Telegram file IDs are also accepted. The restored image paths include faction welcome, profile and character pages, gear catalog, wallet, purchase confirmation, PvE/PvP battle starts, accepted PvP challenges, and persistent battle HUD updates. Callback and navigation controls remain embedded in the Rich Message; if Rich Message delivery fails, PTB media delivery keeps the existing inline keyboard attached to the photo. Text fallback remains available when image generation or delivery fails.
+
+Verification after this correction: all 12 repository `test_*.py` scripts passed independently; `python3 -m unittest discover -v` passed with 13 invariant cases and repository regression checks; all 30 Python sources compiled in memory; and `git diff --check` passed. The tests cover multipart photo payloads, sanitized photo references, embedded controls, PTB photo fallback keyboards, and wallet/PvE image delivery. No live Telegram request, production database operation, or Railway deployment was performed.
+
+Files changed for this correction: `telegram_api.py` (multipart request support), `rich_messages.py` (photo-aware Rich Message send/edit and PTB fallback), `bot.py`, `commands/battle.py`, and `commands/wallet.py` (restored image paths), and `test_rich_messages.py` (offline regressions).
 
 
 ## Follow-up: roster and combat rebalance (December 3, 2026)

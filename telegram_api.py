@@ -8,6 +8,7 @@ so the existing polling framework does not need to parse Bot API 10.4 updates.
 """
 
 import asyncio
+import json
 import logging
 from typing import Any
 
@@ -30,6 +31,30 @@ def _post_bot_api(token: str, method: str, payload: dict[str, Any]) -> Any:
     return body.get("result")
 
 
+def _form_value(value: Any) -> str:
+    if isinstance(value, (dict, list, tuple)):
+        return json.dumps(value, ensure_ascii=False, separators=(",", ":"))
+    if isinstance(value, bool):
+        return "true" if value else "false"
+    return str(value)
+
+
+def _post_bot_api_multipart(
+    token: str, method: str, payload: dict[str, Any], files: dict[str, Any]
+) -> Any:
+    """Call a Bot API method with multipart/form-data attachments."""
+    data = {key: _form_value(value) for key, value in payload.items() if value is not None}
+    response = requests.post(
+        f"{API_BASE}{token}/{method}", data=data, files=files, timeout=(4, 30)
+    )
+    response.raise_for_status()
+    body = response.json()
+    if not isinstance(body, dict) or not body.get("ok"):
+        error_code = body.get("error_code", "unknown") if isinstance(body, dict) else "invalid_response"
+        raise RuntimeError(f"Telegram API rejected {method} (code {error_code})")
+    return body.get("result")
+
+
 async def _try_bot_api(token: str, method: str, payload: dict[str, Any]) -> Any | None:
     if not token:
         logger.warning("Cannot call Telegram Bot API %s: bot token is not configured", method)
@@ -40,6 +65,20 @@ async def _try_bot_api(token: str, method: str, payload: dict[str, Any]) -> Any 
         # Requests exceptions can include the request URL, which contains the
         # bot token. Log only the method and exception class, never the text.
         logger.warning("Telegram Bot API %s failed (%s); using fallback", method, type(exc).__name__)
+        return None
+
+
+async def _try_bot_api_multipart(
+    token: str, method: str, payload: dict[str, Any], files: dict[str, Any]
+) -> Any | None:
+    if not token:
+        logger.warning("Cannot call Telegram Bot API %s: bot token is not configured", method)
+        return None
+    try:
+        return await asyncio.to_thread(_post_bot_api_multipart, token, method, payload, files)
+    except Exception as exc:
+        # Never log request details because the URL contains the bot token.
+        logger.warning("Telegram Bot API %s multipart failed (%s); using fallback", method, type(exc).__name__)
         return None
 
 

@@ -2,11 +2,12 @@
 
 import ast
 import asyncio
+import io
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
-from telegram import Bot, InlineKeyboardButton, InlineKeyboardMarkup
+from telegram import Bot, InlineKeyboardButton, InlineKeyboardMarkup, InputMediaPhoto
 from rich_messages import (
     RichMessageBot,
     inline_keyboard_to_rich_html,
@@ -142,7 +143,10 @@ def test_characters_button_replaces_the_invoking_menu_card():
         {
             "db": database,
             "_build_char_page": Mock(return_value=("Roster card", InlineKeyboardMarkup([]), {"id": 1})),
-            "_send_personal_card": edit_card,
+            "_character_image_source": Mock(return_value="character-art"),
+            "_send_personal_photo_card": edit_card,
+            "_send_personal_card": AsyncMock(),
+            "logger": SimpleNamespace(error=Mock()),
         },
     )
     context = SimpleNamespace(args=[], user_data={})
@@ -150,7 +154,8 @@ def test_characters_button_replaces_the_invoking_menu_card():
     async def run():
         await handler(update, context)
         edit_card.assert_awaited_once_with(
-            update, context, "Roster card", reply_markup=edit_card.await_args.kwargs["reply_markup"]
+            update, context, "Roster card", "character-art",
+            reply_markup=edit_card.await_args.kwargs["reply_markup"]
         )
 
     asyncio.run(run())
@@ -265,9 +270,10 @@ def test_group_shop_purchase_does_not_edit_shared_card_or_expose_balance():
         "handle_purchase",
         {
             "db": database,
+            "image_gen": None,
             "format_yen": lambda value: f"{value:,}",
             "_edit_or_send_card": AsyncMock(),
-            "logger": SimpleNamespace(info=Mock()),
+            "logger": SimpleNamespace(info=Mock(), warning=Mock()),
         },
     )
     context = SimpleNamespace(bot=bot)
@@ -437,6 +443,123 @@ async def test_rich_send_edit_and_ptb_fallback():
     assert "nav:home" in callback_data
 
 
+async def test_rich_photo_send_edit_and_attached_fallback_controls():
+    bot = RichMessageBot("123456:ABC")
+    markup = InlineKeyboardMarkup([[
+        InlineKeyboardButton("Accept", callback_data="pvp_accept_1_2")
+    ]])
+    api_result = {"message_id": 9, "date": 1730000000, "chat": {"id": 7, "type": "private"}}
+
+    with patch("rich_messages._try_bot_api_multipart", new=AsyncMock(return_value=api_result)) as api_call, \
+         patch("rich_messages.Message.de_json", return_value="rich-photo"):
+        result = await bot.send_photo(
+            chat_id=7, photo=io.BytesIO(b"png-data"), caption="PVP CHALLENGE\n\nAccept?",
+            reply_markup=markup, parse_mode="Markdown",
+        )
+    assert result == "rich-photo"
+    assert api_call.await_args.args[1] == "sendRichMessage"
+    send_payload = api_call.await_args.args[2]
+    send_files = api_call.await_args.args[3]
+    assert send_payload["rich_message"]["media"][0]["media"]["media"] == "attach://main_photo"
+    assert "tg://photo?id=main_photo" in send_payload["rich_message"]["html"]
+    assert "tg-button-row" in send_payload["rich_message"]["html"]
+    assert "main_photo" in send_files
+
+    with patch("rich_messages._try_bot_api_multipart", new=AsyncMock(return_value=api_result)) as api_call, \
+         patch("rich_messages.Message.de_json", return_value="edited-photo"):
+        result = await bot.edit_message_media(
+            InputMediaPhoto(
+                media=io.BytesIO(b"new-png"), caption="BATTLE\nRound 2",
+                parse_mode="Markdown",
+            ),
+            chat_id=7, message_id=9, reply_markup=markup,
+        )
+    assert result == "edited-photo"
+    assert api_call.await_args.args[1] == "editMessageText"
+    edit_payload = api_call.await_args.args[2]
+    assert edit_payload["chat_id"] == 7 and edit_payload["message_id"] == 9
+    assert "tg-button-row" in edit_payload["rich_message"]["html"]
+    assert "tg://photo?id=main_photo" in edit_payload["rich_message"]["html"]
+
+    with patch("rich_messages._try_bot_api_multipart", new=AsyncMock(return_value=None)), \
+         patch.object(Bot, "send_photo", new=AsyncMock(return_value="legacy-photo")) as legacy:
+        result = await bot.send_photo(
+            chat_id=7, photo=io.BytesIO(b"png-data"), caption="BATTLE", reply_markup=markup
+        )
+    assert result == "legacy-photo"
+    fallback_markup = legacy.await_args.kwargs["reply_markup"]
+    rows = fallback_markup.get("inline_keyboard", []) if isinstance(fallback_markup, dict) else fallback_markup.inline_keyboard
+    fallback_data = [
+        button.get("callback_data") if isinstance(button, dict) else button.callback_data
+        for row in rows for button in row
+    ]
+    assert "pvp_accept_1_2" in fallback_data and "battle:attack" in fallback_data
+
+
+def test_wallet_and_pve_battle_restore_image_delivery():
+    wallet_image = io.BytesIO(b"wallet-image")
+    wallet_message = SimpleNamespace(
+        reply_photo=AsyncMock(return_value=SimpleNamespace(message_id=4)),
+        reply_text=AsyncMock(),
+    )
+    wallet_handler = build_wallet_command(
+        SimpleNamespace(get_player=Mock(return_value={
+            "display_name": "Yuji", "yen": 5000, "level": 5, "rank": "Grade 2"
+        })),
+        SimpleNamespace(generate_wallet_image=Mock(return_value=wallet_image)),
+        lambda value: f"{value:,}",
+    )
+    wallet_update = SimpleNamespace(
+        effective_user=SimpleNamespace(id=10),
+        effective_chat=SimpleNamespace(type="private"),
+        effective_message=wallet_message,
+    )
+
+    battle_photo = AsyncMock(return_value=SimpleNamespace(message_id=8))
+    battle_message = SimpleNamespace(reply_photo=battle_photo, reply_text=AsyncMock())
+    player = {
+        "user_id": 11, "character_id": 1, "hp": 100, "max_hp": 100,
+        "cursed_energy": 50, "max_cursed_energy": 50, "attack": 10,
+        "defense": 8, "speed": 10,
+    }
+    spirit = {
+        "name": "Finger Bearer", "grade": "Grade 2", "hp": 80,
+        "attack": 8, "defense": 6, "speed": 7, "reward": 100, "xp": 40,
+    }
+    battle_image = Mock(return_value=io.BytesIO(b"battle-image"))
+    battle_command, _ = build_battle_commands(
+        SimpleNamespace(
+            get_player=Mock(return_value=player),
+            get_active_pvp_battle=Mock(return_value=None),
+            get_character=Mock(return_value={"attacks": []}),
+        ),
+        SimpleNamespace(generate_cursed_spirit=Mock(return_value=spirit)),
+        lambda value: f"{value:,}",
+        SimpleNamespace(generate_pvp_battle_display=battle_image),
+    )
+    battle_update = SimpleNamespace(
+        effective_user=SimpleNamespace(id=11),
+        effective_chat=SimpleNamespace(id=-100),
+        effective_message=battle_message,
+    )
+    battle_context = SimpleNamespace(args=[], user_data={})
+
+    async def run():
+        await wallet_handler(wallet_update, SimpleNamespace(bot=SimpleNamespace()))
+        wallet_message.reply_photo.assert_awaited_once()
+        assert wallet_message.reply_photo.await_args.kwargs["photo"] is wallet_image
+
+        await battle_command(battle_update, battle_context)
+        battle_photo.assert_awaited_once()
+        assert battle_photo.await_args.kwargs["photo"].getvalue() == b"battle-image"
+        assert battle_context.user_data["pve_battle"]["hud_message"] == {
+            "chat_id": -100, "message_id": 8
+        }
+        assert battle_message.reply_text.await_count == 0
+
+    asyncio.run(run())
+
+
 def run():
     test_rich_html_rendering_and_sanitization()
     test_inline_keyboard_mapping_or_safe_fallback()
@@ -453,6 +576,8 @@ def run():
     test_pve_battle_start_is_blocked_by_active_pvp()
     asyncio.run(test_interactive_cards_skip_widgets_and_embed_controls())
     asyncio.run(test_rich_send_edit_and_ptb_fallback())
+    asyncio.run(test_rich_photo_send_edit_and_attached_fallback_controls())
+    test_wallet_and_pve_battle_restore_image_delivery()
     print("Rich Message rendering, navigation, media-safe callbacks, group privacy, and PTB fallback tests passed")
 
 

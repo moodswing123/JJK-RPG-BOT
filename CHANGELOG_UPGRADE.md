@@ -1,4 +1,10 @@
+## Follow-up: restore image-backed Rich Messages (December 3, 2026)
 
+- Corrected an unintended regression from the Rich Message text-first migration: image sends had been replaced by text sends even though Telegram Rich Messages support media blocks and inline controls together.
+- Added multipart Bot API uploads and photo-aware Rich Message sending/editing. Local images are attached with `attach://` media references; supported HTTP(S) URLs and Telegram file IDs remain usable. HTML image references are sanitized before delivery.
+- Restored image-backed faction welcome, profile/character pages, gear catalog, wallet, purchase confirmation, PvE/PvP battle starts, accepted PvP challenges, and persistent battle HUD updates. Personal/group privacy rules remain in place.
+- Preserved inline callbacks and navigation in the same Rich Message. If Rich Message delivery fails, PTB photo delivery/editing retains the inline keyboard on that media message; text-only fallback remains available when image generation or delivery fails.
+- Offline validation passed: all 12 `test_*.py` scripts, `python3 -m unittest discover -v` (13 invariant cases, with repository regression checks also passing during discovery), in-memory compilation of all 30 Python source files, and `git diff --check`. No live Telegram request, production PostgreSQL operation, or Railway deployment was performed.
 
 ## Follow-up: anime-grounded roster and combat rebalance (December 3, 2026)
 
